@@ -1,0 +1,29 @@
+[project]
+name = "eduskuntapaatokset"
+version = "0.1.0"
+description = "Eduskunta roll-call votes and documents from avoindata.eduskunta.fi into SQLite"
+requires-python = ">=3.11"
+dependencies = [
+    "httpx>=0.27",
+    "click>=8.1",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8.0", "ruff>=0.4"]
+
+[project.scripts]
+eduskunta = "eduskuntapaatokset.cli:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["eduskuntapaatokset"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

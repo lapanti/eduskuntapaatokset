@@ -1,0 +1,14 @@
+# Raw cache and local DB — personal data once joined, never commit
+data/
+*.db
+*.sqlite
+*.sqlite3
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+.env
+.pytest_cache/
+.ruff_cache/
