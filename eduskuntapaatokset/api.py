@@ -2,7 +2,9 @@
 
 Row-oriented tables: ``tables/<Table>/rows`` returns ``{columnNames, rowData, hasMore, pkName,
 ...}``. Pages are addressed with ``page``/``perPage`` or resumed by primary key with
-``pkStartValue``. Responses are cached on disk; requests are rate-limited.
+``pkStartValue`` — but not every table honours it: ``MemberOfParliament`` ignores it and always
+restarts at the lowest id (observed 2026-10-06), so ``rows`` pages by offset. Responses are cached
+on disk; requests are rate-limited.
 """
 
 from __future__ import annotations

@@ -27,8 +27,40 @@ and filtered with `columnName=<col>&columnValue=<val>`. Tables that matter (see
 
 ## Status
 
-Skeleton. `eduskuntapaatokset.api.Client` pages any table with caching and rate limiting; nothing
-is parsed or stored yet. The plan is in `docs/handoff-2026-10.md`.
+Step 1 of `docs/handoff-2026-10.md` is done: `eduskunta load members` pages `MemberOfParliament`
+(27 requests, cached) and stores every MP in `data/eduskunta.db`. Votes, MP votes, initiatives and
+the join to `an external dataset` are not built yet.
+
+```bash
+.venv/bin/eduskunta load members            # --refresh to bypass the cache, --db to relocate
+```
+
+### `members` tables
+
+| Table | One row per | From |
+|---|---|---|
+| `members` | MP (`person_id` = `personId` = `EdustajaHenkiloNumero`) | `XmlDataFi` + API columns |
+| `member_terms` | term served (`Edustajatoimi`) | XML |
+| `member_districts` | vaalipiiri period, `is_current` for `NykyinenVaalipiiri` | XML |
+| `member_groups` | group membership span, `is_current` for `NykyinenEduskuntaryhma` | XML |
+| `member_minister_posts` | ministerial post with cabinet | XML |
+
+Dates are ISO text. `birth_year` and some death dates are year-only in the source. Group codes stay
+raw (`r01`, `sd01`); mapping them to vaalit.fi party labels belongs to the join step.
+
+Caveats observed in the 2026-10-06 load (2677 MPs; the 2705 above is an older count):
+
+- **"Current" fields are not proof of a sitting MP.** 210 MPs have a current district but only 200
+  a current group. The 10 extra (e.g. Ohisalo, Toveri, Salla) appear to have left mid-term, yet
+  their XML still shows an open term (reason not recorded in this table). Decide "sitting on date D" from
+  `member_terms`, `member_groups` and, once loaded, actual votes.
+- **`minister` is the API's flag, not the XML.** It marks 12 MPs, while 19 have an open-ended
+  `member_minister_posts` row (e.g. Adlercreutz: flag 0, opetusministeri since 2024-07-05 with no
+  end). Neither source is authoritative alone; check the valtioneuvosto record before claiming
+  someone is or was minister on a date.
+- **`party`** is the API's English group name, filled for current MPs only (200 rows).
+- **`person_type`** (`tyyppiKoodi`) is missing for 131 records, including real MPs such as Jörn Donner;
+  do not filter on it.
 
 ## Analytical honesty
 
@@ -41,7 +73,7 @@ party line; `Poissa` is absent, not opposed. Every claim carries its primary-sou
 ## Layout
 
 ```
-eduskuntapaatokset/   package: api.py (client), models later: votes.py, members.py, documents.py
+eduskuntapaatokset/   package: api.py (client), db.py (schema), members.py; later votes.py, documents.py
 config/               taxonomy maps (eduskunta groups → vaalit.fi party labels; topics)
 data/                 SQLite + raw cache (gitignored; personal data, never commit)
 docs/                 handoff and recon notes
