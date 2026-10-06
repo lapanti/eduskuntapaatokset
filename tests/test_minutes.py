@@ -92,6 +92,22 @@ def test_direction_for_refuses_without_evidence_or_on_conflict():
     assert d["jaa_label"] is None and d["direction_note"] == "title_disagrees"
 
 
+def test_omitted_zero_side_counts_as_zero():
+    text = "1) Mietintö \"jaa\", hylkääminen \"ei\". Äänestyksen tulos: jaa 181, tyhjiä 1; " \
+           "poissa 17 (äänestys 2)."
+    v = parse_minutes(text)[2]
+    assert (v.jaa, v.ei, v.tyhjia, v.poissa) == (181, 0, 1, 17)
+    vote = {"jaa": 181, "ei": 0, "tyhjia": 1, "poissa": 17, "title_jaa_label": None}
+    assert direction_for(vote, v, found=True)["jaa_label"] == "Mietintö"
+
+
+def test_long_label_is_flagged_not_dropped():
+    long = MinutesVote(1, "Toinen varapuhemies " + "x " * 40 + "Hyväksyminen", "Hylkääminen",
+                       95, 43, 0, 61, "ev")
+    d = direction_for({**VOTE, "title_jaa_label": None}, long, found=True)
+    assert d["jaa_label"] is not None and d["direction_note"] == "label_untrimmed"
+
+
 def test_title_agrees():
     assert title_agrees("Mietintö", "Hilkka Kempin ehdotus (vl)", "Mietintö",
                         "Hilkka Kempin ehdotus") is True

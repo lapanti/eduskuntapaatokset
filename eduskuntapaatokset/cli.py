@@ -11,6 +11,7 @@ from eduskuntapaatokset import __version__
 from eduskuntapaatokset.api import Client
 from eduskuntapaatokset.db import DEFAULT_DB_PATH, connect
 from eduskuntapaatokset.members import load_members
+from eduskuntapaatokset.minutes import load_directions
 from eduskuntapaatokset.votes import FIRST_YEAR, load_votes
 
 
@@ -87,6 +88,21 @@ def load_votes_cmd(ctx: click.Context, db: Path, refresh: bool, from_year: int,
         conn.close()
     click.echo("votes: " + ", ".join(f"{v} {k.replace('_', ' ')}" for k, v in stats.items())
                + f" → {db}")
+
+
+@load.command("directions")
+@load_options
+@click.pass_context
+def load_directions_cmd(ctx: click.Context, db: Path, refresh: bool):
+    """Session minutes → what Jaa and Ei meant per vote (run after `load votes`)."""
+    conn = connect(db)
+    try:
+        with Client(cache_dir=ctx.obj["cache_dir"]) as c:
+            stats = load_directions(c, conn, refresh=refresh)
+    finally:
+        conn.close()
+    click.echo("directions: " + ", ".join(f"{v} {k.replace('_', ' ')}"
+                                          for k, v in stats.items()) + f" → {db}")
 
 
 if __name__ == "__main__":

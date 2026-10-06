@@ -24,15 +24,20 @@ from eduskuntapaatokset.api import Client
 log = logging.getLogger(__name__)
 
 TABLE = "VaskiData"
+LONG_LABEL = 80  # longer labels are flagged: trust `evidence`, not the label
 
 _Q = "[\"“”„]"
-# "<A> "jaa", <B> "ei". Äänestyksen tulos: <tally> (äänestys N)" — tags in either order
-_VOTE = re.compile(
-    rf"(?P<a>[^\"“”„]{{1,400}}?)\s*{_Q}(?P<ta>jaa|ei){_Q}\s*,\s*"
-    rf"(?P<b>[^\"“”„]{{1,400}}?)\s*{_Q}(?P<tb>jaa|ei){_Q}\s*\.?\s*"
-    r"Äänestyksen tulos:\s*(?P<tally>[^()]{1,120}?)\s*\(äänestys (?P<n>\d+)\)",
+# Anchor on "Äänestyksen tulos: <tally> (äänestys N)", then match the label pair in the short
+# window right before it: a single regex with a leading label group was quadratic on 360 kB texts.
+_RESULT = re.compile(r"Äänestyksen tulos:\s*(?P<tally>[^()]{1,120}?)\s*\(äänestys (?P<n>\d+)\)",
+                     re.IGNORECASE)
+# "<A> "jaa", <B> "ei"." ending the window — tags in either order
+_PAIR = re.compile(
+    rf"(?P<a>[^\"“”„]{{1,400}})\s*{_Q}(?P<ta>jaa|ei){_Q}\s*,\s*"
+    rf"(?P<b>[^\"“”„]{{1,400}}?)\s*{_Q}(?P<tb>jaa|ei){_Q}\s*\.?\s*$",
     re.IGNORECASE,
 )
+_WINDOW = 900
 # sentence start inside the label run: ". " before an upper-case letter or digit, or "N) "
 _SENTENCE_START = re.compile(r"(?:^|\.\s+(?=[A-ZÅÄÖ0-9])|\b\d{1,3}\)\s+)")
 _TAG = re.compile(r"<[^>]+>")
@@ -70,18 +75,21 @@ def parse_minutes(text: str) -> dict[int, MinutesVote | None]:
     """Every roll call stated in *text*, by vote number. ``None`` marks a number stated twice
     with different labels (ambiguous, so unusable)."""
     out: dict[int, MinutesVote | None] = {}
-    for m in _VOTE.finditer(text):
-        if m["ta"].lower() == m["tb"].lower():
+    for r in _RESULT.finditer(text):
+        offset = max(0, r.start() - _WINDOW)
+        m = _PAIR.search(text, offset, r.start())
+        if not m or m["ta"].lower() == m["tb"].lower():
             continue
         a, b = _label(m["a"]), _label(m["b"])
         jaa_label, ei_label = (a, b) if m["ta"].lower() == "jaa" else (b, a)
-        n = int(m["n"])
-        start = m.start("a") + (len(m["a"]) - len(m["a"].lstrip()))
-        evidence = text[start:m.end()]
+        n = int(r["n"])
+        evidence = text[m.start("a"):r.end()]
         evidence = evidence[evidence.find(a):] if a and a in evidence else evidence
-        mv = MinutesVote(n, jaa_label, ei_label, _count(m["tally"], "jaa"),
-                         _count(m["tally"], "ei"), _count(m["tally"], "tyhjiä") or 0,
-                         _count(m["tally"], "poissa"), evidence.strip())
+        tally = r["tally"]
+        # the minutes omit a zero side ("jaa 181, tyhjiä 1; poissa 17" means ei 0)
+        mv = MinutesVote(n, jaa_label, ei_label, _count(tally, "jaa") or 0,
+                         _count(tally, "ei") or 0, _count(tally, "tyhjiä") or 0,
+                         _count(tally, "poissa"), evidence.strip())
         if n in out and (out[n] is None or (out[n].jaa_label, out[n].ei_label)
                          != (jaa_label, ei_label)):
             out[n] = None
@@ -119,15 +127,45 @@ def direction_for(vote: sqlite3.Row | dict, mv: MinutesVote | None, *,
         return {**none, "evidence": mv.evidence,
                 "direction_note": f"tally_mismatch: minutes jaa {mv.jaa} ei {mv.ei} "
                                   f"tyhjiä {mv.tyhjia} poissa {mv.poissa}"}
-    note = None
+    notes = []
+    if max(len(mv.jaa_label), len(mv.ei_label)) > LONG_LABEL:
+        # a speaker heading or motion text ran into the label without a full stop
+        notes.append("label_untrimmed")
     if vote["title_jaa_label"]:
         agrees = title_agrees(vote["title_jaa_label"], vote["title_ei_label"],
                               mv.jaa_label, mv.ei_label)
         if agrees is False:
             return {**none, "evidence": mv.evidence, "direction_note": "title_disagrees"}
-        note = "title_agrees" if agrees else "title_unclear"
+        notes.append("title_agrees" if agrees else "title_unclear")
     return {"jaa_label": mv.jaa_label, "ei_label": mv.ei_label, "direction_source": "minutes",
-            "evidence": mv.evidence, "direction_note": note}
+            "evidence": mv.evidence, "direction_note": ",".join(notes) or None}
+
+
+def load_directions(client: Client, conn: sqlite3.Connection, *, refresh: bool = False) -> dict:
+    """Fetch the minutes of every session in ``votes`` and set the direction columns.
+
+    One VaskiData request per session (cached). Commits after each session, so an interrupted
+    run resumes from the cache.
+    """
+    sessions = [r[0] for r in conn.execute(
+        "SELECT DISTINCT minutes_id FROM votes WHERE minutes_id IS NOT NULL ORDER BY minutes_id")]
+    stats = {"sessions": len(sessions), "minutes_missing": 0, "votes": 0, "labelled": 0}
+    for i, minutes_id in enumerate(sessions, 1):
+        text = fetch_minutes_text(client, minutes_id, refresh=refresh)
+        parsed = parse_minutes(text) if text else {}
+        stats["minutes_missing"] += text is None
+        for vote in conn.execute("SELECT * FROM votes WHERE minutes_id = ?", (minutes_id,)):
+            d = direction_for(vote, parsed.get(vote["vote_number"]), found=text is not None)
+            conn.execute(f"UPDATE votes SET {', '.join(f'{k} = :{k}' for k in d)} "
+                         "WHERE vote_id = :vote_id", {**d, "vote_id": vote["vote_id"]})
+            stats["votes"] += 1
+            stats["labelled"] += d["jaa_label"] is not None
+        conn.commit()
+        if i % 50 == 0:
+            log.info("minutes %d/%d", i, len(sessions))
+    log.info("directions: %(labelled)d of %(votes)d votes labelled from %(sessions)d sessions "
+             "(%(minutes_missing)d without minutes)", stats)
+    return stats
 
 
 def fetch_minutes_text(client: Client, minutes_id: str, *, refresh: bool = False) -> str | None:
