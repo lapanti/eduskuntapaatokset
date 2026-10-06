@@ -1,7 +1,11 @@
 """Fixtures are trimmed from real MemberOfParliament.XmlDataFi rows (fetched 2026-10-06)."""
 
-import httpx
+import functools
 
+import httpx
+from click.testing import CliRunner
+
+from eduskuntapaatokset import cli
 from eduskuntapaatokset.api import Client
 from eduskuntapaatokset.db import connect
 from eduskuntapaatokset.members import load_members, parse_date, parse_henkilo
@@ -164,3 +168,14 @@ def test_load_members_idempotent(tmp_path):
     assert a["source_url"].endswith("columnName=personId&columnValue=1306")
     assert conn.execute("SELECT minister, party FROM members WHERE person_id = 102").fetchone()[:] \
         == (0, None)
+
+
+def test_cli_load_members_options_after_subcommand(tmp_path, monkeypatch):
+    monkeypatch.setattr(cli, "Client", functools.partial(
+        Client, delay=0, transport=httpx.MockTransport(_handler)))
+    db = tmp_path / "x" / "cli.db"
+    result = CliRunner().invoke(cli.main, [
+        "--cache-dir", str(tmp_path / "cache"), "load", "members", "--db", str(db), "--refresh"])
+    assert result.exit_code == 0, result.output
+    assert "members: 4 rows, 3 distinct, 1 errors" in result.output
+    assert db.exists()

@@ -44,26 +44,30 @@ def counts(ctx: click.Context):
 
 
 @main.group()
-@click.option("--db", type=click.Path(), default=str(DEFAULT_DB_PATH), show_default=True)
-@click.option("--refresh", is_flag=True, help="Re-fetch instead of reading the cache.")
-@click.pass_context
-def load(ctx: click.Context, db: str, refresh: bool):
+def load():
     """Fetch a table and store it in SQLite."""
-    ctx.obj.update(db=Path(db), refresh=refresh)
+
+
+def load_options(f):
+    """--db and --refresh, shared by every ``load`` subcommand."""
+    f = click.option("--refresh", is_flag=True, help="Re-fetch instead of reading the cache.")(f)
+    return click.option("--db", type=click.Path(path_type=Path), default=DEFAULT_DB_PATH,
+                        show_default=True)(f)
 
 
 @load.command("members")
+@load_options
 @click.pass_context
-def load_members_cmd(ctx: click.Context):
+def load_members_cmd(ctx: click.Context, db: Path, refresh: bool):
     """MemberOfParliament → members (+ terms, districts, groups, minister posts)."""
-    conn = connect(ctx.obj["db"])
+    conn = connect(db)
     try:
         with Client(cache_dir=ctx.obj["cache_dir"]) as c:
-            stats = load_members(c, conn, refresh=ctx.obj["refresh"])
+            stats = load_members(c, conn, refresh=refresh)
     finally:
         conn.close()
     click.echo(f"members: {stats['rows']} rows, {stats['distinct']} distinct, "
-               f"{stats['errors']} errors → {ctx.obj['db']}")
+               f"{stats['errors']} errors → {db}")
 
 
 if __name__ == "__main__":
