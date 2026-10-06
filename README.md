@@ -34,7 +34,7 @@ with what Jaa and Ei meant per vote. MP-level votes, vote documents, initiatives
 ```bash
 .venv/bin/eduskunta load members      # MemberOfParliament, 27 requests
 .venv/bin/eduskunta load votes        # SaliDBAanestys 2015→, ~210 requests; --from-year/--to-year
-.venv/bin/eduskunta load directions   # session minutes, 1 request per session (~495, ~45 min cold)
+.venv/bin/eduskunta load directions   # session minutes, 1 request per session (~495)
 # every load: --refresh bypasses the cache, --db relocates the database
 ```
 
@@ -49,7 +49,8 @@ Relative paths become `https://www.eduskunta.fi/…` URLs (`minutes_url`, `matte
 **Direction.** Titles before 2025 read "A / B" and do not say which side is Jaa. The labels come
 from the session minutes instead, which state every roll call as
 `Pia Viitasen ehdotus 3 "jaa", Peter Östmanin ehdotus 2 "ei". Äänestyksen tulos: jaa 168, ei 20;
-poissa 11 (äänestys 3).` That sentence is stored verbatim in `evidence`, the source document is
+poissa 11 (äänestys 3).` That sentence is stored in `evidence` as the minutes text with XML markup
+stripped and whitespace collapsed (so a stray space can sit before a comma); the source document is
 `minutes_url`, and `direction_source = 'minutes'`. A match counts only when its tally equals the
 vote's own totals. Titles that spell out "… JAA / … EI" (2025 on) are parsed into
 `title_jaa_label`/`title_ei_label` as a cross-check; a disagreement would null the labels.
@@ -73,6 +74,10 @@ Coverage of the 2026-10-06 load, 10272 votes:
 | 2026 | 227 | 225 | 2 | 0 |
 
 - **Cross-check:** all 582 votes with an explicit JAA/EI title agree with the minutes; none disagree.
+- **Title order is not evidence.** As a parser diagnostic only (not stored), the "A / B" titles
+  before 2025 were compared with the minutes labels: 8024 agree with "A = Jaa", 284 cannot be
+  compared, and 1 is reversed. Vote 47449 is titled "Pöydällepanon ajankohta, Mika Niikko / Aki
+  Lindeń", but its minutes (PTK 114/2021 vp) put Lindén's proposal on Jaa, with a matching tally.
 - **Unlabelled (`jaa_label IS NULL`, 52 votes):** `direction_note` says why. The 49
   `not_in_minutes_or_ambiguous` are 14 annulled votes, the 2 Swedish-only votes (minutes in
   Swedish), and 33 votes stated in other sentence shapes (e.g. prime-minister election, urgency
