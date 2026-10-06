@@ -32,7 +32,7 @@ Step 1 of `docs/handoff-2026-10.md` is done: `eduskunta load members` pages `Mem
 the join to `an external dataset` are not built yet.
 
 ```bash
-.venv/bin/eduskunta load members            # --refresh to bypass the cache, --db to relocate
+.venv/bin/eduskunta load members            # --refresh bypasses the cache, --db relocates it
 ```
 
 ### `members` tables
@@ -48,19 +48,29 @@ the join to `an external dataset` are not built yet.
 Dates are ISO text. `birth_year` and some death dates are year-only in the source. Group codes stay
 raw (`r01`, `sd01`); mapping them to vaalit.fi party labels belongs to the join step.
 
-Caveats observed in the 2026-10-06 load (2677 MPs; the 2705 above is an older count):
+Caveats observed in the 2026-10-06 load: 2677 MPs. The source of the 2705 in the table above is
+unknown; `tables/counts` gives import deltas, not totals. Every member's primary source is its
+`members.source_url`, i.e.
+`https://avoindata.eduskunta.fi/api/v1/tables/MemberOfParliament/rows?columnName=personId&columnValue=<person_id>`.
 
 - **"Current" fields are not proof of a sitting MP.** 210 MPs have a current district but only 200
-  a current group. The 10 extra (e.g. Ohisalo, Toveri, Salla) appear to have left mid-term, yet
-  their XML still shows an open term (reason not recorded in this table). Decide "sitting on date D" from
-  `member_terms`, `member_groups` and, once loaded, actual votes.
+  a current group. The other 10 (person_id 926, 941, 963, 1310, 1340, 1387, 1400, 1451, 1487, 1494)
+  have an open term and current district but no current group; the reason is not in this table.
+  Decide "sitting on date D" from `member_terms`, `member_groups` and, once loaded, actual votes.
+  ```sql
+  SELECT person_id FROM members WHERE current_district_code IS NOT NULL AND current_group_code IS NULL;
+  ```
 - **`minister` is the API's flag, not the XML.** It marks 12 MPs, while 19 have an open-ended
-  `member_minister_posts` row (e.g. Adlercreutz: flag 0, opetusministeri since 2024-07-05 with no
-  end). Neither source is authoritative alone; check the valtioneuvosto record before claiming
-  someone is or was minister on a date.
+  `member_minister_posts` row. Example: person_id 1306 has flag 0 and an opetusministeri post from
+  2024-07-05 with no end date. Neither source is authoritative alone; check the valtioneuvosto
+  record before claiming someone is or was minister on a date.
+  ```sql
+  SELECT p.person_id, m.minister, p.title, p.start_date FROM member_minister_posts p
+  JOIN members m USING (person_id) WHERE p.end_date IS NULL;
+  ```
 - **`party`** is the API's English group name, filled for current MPs only (200 rows).
-- **`person_type`** (`tyyppiKoodi`) is missing for 131 records, including real MPs such as Jörn Donner;
-  do not filter on it.
+- **`person_type`** (`tyyppiKoodi`) is missing for 131 records, including person_id 109 whose XML
+  has terms as an MP; do not filter on it.
 
 ## Analytical honesty
 
