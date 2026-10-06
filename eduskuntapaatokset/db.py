@@ -68,6 +68,37 @@ CREATE TABLE IF NOT EXISTS member_minister_posts (
     end_date TEXT
 );
 CREATE INDEX IF NOT EXISTS member_minister_posts_person ON member_minister_posts(person_id);
+
+CREATE TABLE IF NOT EXISTS votes (
+    vote_id INTEGER PRIMARY KEY,        -- SaliDBAanestys.AanestysId of the row kept
+    language TEXT NOT NULL,             -- fi, or sv when the vote has no Finnish row
+    session_year INTEGER NOT NULL,      -- IstuntoVPVuosi (valtiopäivät year)
+    session_number INTEGER NOT NULL,
+    vote_number INTEGER NOT NULL,       -- session-wide; "(äänestys N)" in the minutes
+    session_date TEXT,                  -- local date of AanestysAlkuaika (IstuntoPvm is UTC-shifted)
+    started_at TEXT,
+    annulled INTEGER NOT NULL DEFAULT 0,
+    title TEXT,                         -- AanestysOtsikko, verbatim
+    item_title TEXT,                    -- KohtaOtsikko
+    item_stage TEXT,                    -- KohtaKasittelyVaihe
+    matter TEXT,                        -- AanestysValtiopaivaasia, e.g. "HE 9/2015 vp"
+    matter_url TEXT,
+    minutes_id TEXT,                    -- AanestysPoytakirja, e.g. "PTK 28/2015 vp"
+    minutes_url TEXT,
+    result_url TEXT,
+    jaa INTEGER, ei INTEGER, tyhjia INTEGER, poissa INTEGER, total INTEGER,
+    -- direction: what Jaa and Ei meant, only with evidence; NULL labels = unknown
+    jaa_label TEXT,
+    ei_label TEXT,
+    direction_source TEXT,              -- minutes
+    evidence TEXT,                      -- verbatim minutes sentence
+    direction_note TEXT,                -- why labels are NULL, or a cross-check remark
+    title_jaa_label TEXT,               -- from titles that spell out "… JAA / … EI" (2025→)
+    title_ei_label TEXT,
+    source_url TEXT NOT NULL,
+    loaded_at TEXT NOT NULL,
+    UNIQUE (session_year, session_number, vote_number)
+);
 """
 
 

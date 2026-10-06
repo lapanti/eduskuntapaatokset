@@ -11,6 +11,7 @@ from eduskuntapaatokset import __version__
 from eduskuntapaatokset.api import Client
 from eduskuntapaatokset.db import DEFAULT_DB_PATH, connect
 from eduskuntapaatokset.members import load_members
+from eduskuntapaatokset.votes import FIRST_YEAR, load_votes
 
 
 @click.group()
@@ -68,6 +69,24 @@ def load_members_cmd(ctx: click.Context, db: Path, refresh: bool):
         conn.close()
     click.echo(f"members: {stats['rows']} rows, {stats['distinct']} distinct, "
                f"{stats['errors']} errors → {db}")
+
+
+@load.command("votes")
+@load_options
+@click.option("--from-year", type=int, default=FIRST_YEAR, show_default=True)
+@click.option("--to-year", type=int, default=None, help="Default: current year.")
+@click.pass_context
+def load_votes_cmd(ctx: click.Context, db: Path, refresh: bool, from_year: int,
+                   to_year: int | None):
+    """SaliDBAanestys → votes (one row per roll-call vote, Finnish where available)."""
+    conn = connect(db)
+    try:
+        with Client(cache_dir=ctx.obj["cache_dir"]) as c:
+            stats = load_votes(c, conn, first_year=from_year, last_year=to_year, refresh=refresh)
+    finally:
+        conn.close()
+    click.echo("votes: " + ", ".join(f"{v} {k.replace('_', ' ')}" for k, v in stats.items())
+               + f" → {db}")
 
 
 if __name__ == "__main__":
