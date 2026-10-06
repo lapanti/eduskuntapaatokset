@@ -170,6 +170,19 @@ def test_load_members_idempotent(tmp_path):
         == (0, None)
 
 
+def test_load_members_skips_row_without_person_id(tmp_path):
+    page = {"columnNames": COLS, "hasMore": False, "rowData": [
+        ["", "Donner", "Jörn", "", "f", None, "", DONNER, ""],
+        ["1306", "Adlercreutz", "Anders", "", "f", None, "", ADLERCREUTZ, ""],
+    ]}
+    conn = connect(tmp_path / "t.db")
+    with Client(cache_dir=tmp_path / "cache", delay=0,
+                transport=httpx.MockTransport(lambda r: httpx.Response(200, json=page))) as c:
+        stats = load_members(c, conn)
+    assert stats == {"rows": 2, "distinct": 1, "errors": 1}
+    assert [r[0] for r in conn.execute("SELECT person_id FROM members")] == [1306]
+
+
 def test_cli_load_members_options_after_subcommand(tmp_path, monkeypatch):
     monkeypatch.setattr(cli, "Client", functools.partial(
         Client, delay=0, transport=httpx.MockTransport(_handler)))

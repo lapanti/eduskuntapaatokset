@@ -197,15 +197,15 @@ def load_members(client: Client, conn: sqlite3.Connection, *, refresh: bool = Fa
     for row in client.rows(TABLE, refresh=refresh):
         rows += 1
         try:
+            api_id = int(row["personId"])
             m = parse_henkilo(row["XmlDataFi"])
-        except (ET.ParseError, TypeError, ValueError) as e:
+        except (ET.ParseError, KeyError, TypeError, ValueError) as e:
             errors += 1
-            log.warning("personId %s: unparseable XmlDataFi (%s), skipped", row.get("personId"), e)
+            log.warning("personId %r: unusable row (%s), skipped", row.get("personId"), e)
             continue
-        if str(m.person_id) != str(row.get("personId")):
-            log.warning("personId %s: XML HenkiloNro is %s; using personId",
-                        row.get("personId"), m.person_id)
-            m.person_id = int(row["personId"])
+        if m.person_id != api_id:
+            log.warning("personId %s: XML HenkiloNro is %s; using personId", api_id, m.person_id)
+            m.person_id = api_id
         store_member(conn, m, row, loaded_at)
         seen.add(m.person_id)
         if rows % 100 == 0:
