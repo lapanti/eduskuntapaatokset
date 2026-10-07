@@ -46,16 +46,16 @@ def handler_for(mp: dict[str, list], docs: dict[str, list], failing=(), overlap=
         if vote_id in failing:
             return httpx.Response(500)
         if "Edustaja" in request.url.path:
-            rows, page = mp.get(vote_id, []), int(p["page"])
+            rows, page, pp = mp.get(vote_id, []), int(p["page"]), int(p["perPage"])
             fetches[vote_id] += page == 0
             if fetches[vote_id] <= short:
-                chunk = rows[:100] if page == 0 else rows[50:149]
+                chunk = rows[:pp] if page == 0 else rows[pp - 50:149]
                 return httpx.Response(200, json={"columnNames": MP_COLS, "rowData": chunk,
                                                  "hasMore": page == 0})
-            start = max(page * 100 - overlap * page, 0)
-            chunk = rows[start:start + 100]
+            start = max(page * pp - overlap * page, 0)
+            chunk = rows[start:start + pp]
             return httpx.Response(200, json={"columnNames": MP_COLS, "rowData": chunk,
-                                             "hasMore": start + 100 < len(rows)})
+                                             "hasMore": start + pp < len(rows)})
         return httpx.Response(200, json={"columnNames": DOC_COLS, "rowData": docs.get(vote_id, []),
                                          "hasMore": False})
     return handler
@@ -134,9 +134,18 @@ def test_mismatch_and_anomalies_are_stored_and_noted(tmp_path):
 
 def test_incomplete_fetch_is_refetched_until_complete(tmp_path):
     conn = setup(tmp_path)
-    with client(tmp_path, handler_for({"36091": mp_rows()}, {"36091": [DOC]}, short=1)) as c:
+    inner = handler_for({"36091": mp_rows()}, {"36091": [DOC]}, short=1)
+    first_pages = []
+
+    def handler(request):
+        if "Edustaja" in request.url.path and request.url.params["page"] == "0":
+            first_pages.append(request.url.params["perPage"])
+        return inner(request)
+
+    with client(tmp_path, handler) as c:
         stats = load_mp_votes(c, conn)
     assert stats["refetched"] == 1 and stats["mismatches"] == 0
+    assert first_pages == ["100", "99"]  # a new URL, so CloudFront cannot serve the same draw
     assert tuple(conn.execute("SELECT mp_rows, fetch_attempts, counts_match, check_note "
                               "FROM mp_vote_loads").fetchone()) == (199, 2, 1, None)
     assert mp_votes_report(conn)["refetched"] == 1

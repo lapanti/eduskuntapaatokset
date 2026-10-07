@@ -32,7 +32,7 @@ CHOICES = {"Jaa": "jaa", "Ei": "ei", "Tyhjää": "tyhjia", "Poissa": "poissa"}
 PROGRESS_EVERY = 100
 MAX_CONSECUTIVE_FAILURES = 20
 # a single draw often adds nothing new (vote 56880: 119–199 unique rows per fetch), so give up only
-# after two fruitless draws in a row
+# after two fruitless draws in a row; draw n uses perPage 101 - n
 MAX_FETCH_ATTEMPTS = 8
 MAX_IDLE_ATTEMPTS = 2
 
@@ -123,32 +123,36 @@ def fetch_vote(client: Client, vote: sqlite3.Row | dict, *,
 
     Offset pages of a filtered table are not stably ordered: each request returns a random
     selection, so two pages repeat some rows and miss others (vote 56880: 184 of 199 unique on
-    one fetch). MP rows are therefore refetched, bypassing the cache, and merged by
+    one fetch). MP rows are therefore refetched, bypassing both the local cache and CloudFront's
+    (each retry uses a smaller ``perPage``, hence a new URL), and merged by
     ``EdustajaId`` until there are ``votes.total`` of them, two attempts in a row add nothing
     new, or ``MAX_FETCH_ATTEMPTS`` is reached; a shortfall then shows up in the count check. The cache
     keeps only the last attempt's pages; a rerun from it refetches the same way.
     """
     vote_id = vote["vote_id"]
 
-    def fetch(table, row, fresh):
+    def fetch(table, row, attempt):
+        # CloudFront caches each URL, so asking again for the same pages returns the same bad
+        # draw; a different perPage is a different URL and a fresh draw from the origin
         return [row(r) for r in client.rows(table, column="AanestysId", value=str(vote_id),
-                                            refresh=refresh or fresh)]
+                                            per_page=PAGE_SIZE - attempt + 1,
+                                            refresh=refresh or attempt > 1)]
 
     mp = _Union(vote_id)
     attempts = idle = 0
     while True:
         attempts += 1
-        idle = idle + 1 if mp.add(fetch(MP_TABLE, mp_vote_row, attempts > 1)) == 0 else 0
+        idle = idle + 1 if mp.add(fetch(MP_TABLE, mp_vote_row, attempts)) == 0 else 0
         if (vote["total"] is None or len(mp.rows) >= vote["total"]
                 or attempts >= MAX_FETCH_ATTEMPTS or idle >= MAX_IDLE_ATTEMPTS):
             break
     docs = _Union(vote_id)
-    raw_docs = fetch(DOC_TABLE, document_row, False)
+    raw_docs = fetch(DOC_TABLE, document_row, 1)
     docs.add(raw_docs)
     notes = []
     if len(raw_docs) > PAGE_SIZE:
-        # more than one page: subject to the same unstable order, so fetch once more
-        docs.add(fetch(DOC_TABLE, document_row, True))
+        # more than one page: subject to the same unstable order, so draw once more
+        docs.add(fetch(DOC_TABLE, document_row, 2))
         notes.append("documents_paged")
     if mp.foreign or docs.foreign:
         notes.append(f"foreign_rows {len(mp.foreign) + len(docs.foreign)}")
