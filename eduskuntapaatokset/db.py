@@ -99,6 +99,37 @@ CREATE TABLE IF NOT EXISTS votes (
     loaded_at TEXT NOT NULL,
     UNIQUE (session_year, session_number, vote_number)
 );
+
+-- per-MP choices; no UNIQUE (vote_id, person_id) and no FK to members: a source duplicate or an
+-- unknown person is stored and reported (mp_vote_loads.check_note), never rejected
+CREATE TABLE IF NOT EXISTS mp_votes (
+    row_id INTEGER PRIMARY KEY,         -- SaliDBAanestysEdustaja.EdustajaId
+    vote_id INTEGER NOT NULL REFERENCES votes(vote_id) ON DELETE CASCADE,
+    person_id INTEGER,                  -- EdustajaHenkiloNumero; NULL only if the source is empty
+    group_code TEXT,                    -- EdustajaRyhmaLyhenne, raw (sd, kok, r …)
+    choice TEXT NOT NULL,               -- EdustajaAanestys as given: Jaa | Ei | Tyhjää | Poissa
+    first_name TEXT,                    -- as given, for auditing only; identity is person_id
+    last_name TEXT
+);
+CREATE INDEX IF NOT EXISTS mp_votes_vote ON mp_votes(vote_id);
+CREATE INDEX IF NOT EXISTS mp_votes_person ON mp_votes(person_id);
+CREATE TABLE IF NOT EXISTS vote_documents (
+    row_id INTEGER PRIMARY KEY,         -- SaliDBAanestysAsiakirja.AsiakirjaId
+    vote_id INTEGER NOT NULL REFERENCES votes(vote_id) ON DELETE CASCADE,
+    document TEXT NOT NULL,             -- Asiakirja, e.g. "VaVM 1/2015"
+    document_url TEXT
+);
+CREATE INDEX IF NOT EXISTS vote_documents_vote ON vote_documents(vote_id);
+-- one row per vote whose MP rows and documents were fetched: the resume marker (a vote may have
+-- no documents) and the check of per-MP counts against the vote's totals
+CREATE TABLE IF NOT EXISTS mp_vote_loads (
+    vote_id INTEGER PRIMARY KEY REFERENCES votes(vote_id) ON DELETE CASCADE,
+    mp_rows INTEGER NOT NULL,
+    document_rows INTEGER NOT NULL,
+    counts_match INTEGER NOT NULL,      -- Jaa/Ei/Tyhjää/Poissa counts equal votes.jaa/ei/tyhjia/poissa
+    check_note TEXT,                    -- every deviation found, or NULL
+    loaded_at TEXT NOT NULL
+);
 """
 
 
