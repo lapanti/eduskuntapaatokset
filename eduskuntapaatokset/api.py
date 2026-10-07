@@ -25,6 +25,14 @@ BASE_URL = "https://avoindata.eduskunta.fi/api/v1"
 USER_AGENT = "eduskuntapaatokset/0.1 (lauri@laurilavanti.fi)"
 REQUEST_DELAY = 0.5  # seconds between requests
 PAGE_SIZE = 100
+RETRY_BACKOFF = (5.0, 30.0, 120.0)  # seconds before each retry of a transient failure
+
+
+def _transient(exc: Exception) -> bool:
+    if isinstance(exc, httpx.TransportError):
+        return True
+    return (isinstance(exc, httpx.HTTPStatusError)
+            and (exc.response.status_code >= 500 or exc.response.status_code == 429))
 
 
 class Client:
@@ -34,11 +42,13 @@ class Client:
         base_url: str = BASE_URL,
         cache_dir: Path = Path("data/cache"),
         delay: float = REQUEST_DELAY,
+        retry_backoff: tuple[float, ...] = RETRY_BACKOFF,
         transport: httpx.BaseTransport | None = None,
     ):
         self.base_url = base_url.rstrip("/")
         self.cache_dir = cache_dir
         self.delay = delay
+        self.retry_backoff = retry_backoff
         self._last = 0.0
         self._client = httpx.Client(
             headers={"User-Agent": USER_AGENT, "Accept": "application/json"},
@@ -61,18 +71,30 @@ class Client:
         cache = self._cache_path(path, params)
         if cache.exists() and not refresh:
             return json.loads(cache.read_text())
+        url = f"{self.base_url}/{path.lstrip('/')}"
+        for attempt in range(len(self.retry_backoff) + 1):
+            try:
+                data = self._get(url, params)
+                break
+            except httpx.HTTPError as exc:
+                if not _transient(exc) or attempt == len(self.retry_backoff):
+                    raise
+                wait = self.retry_backoff[attempt]
+                log.warning("GET %s %s failed (%s); retry in %.0fs", url, params, exc, wait)
+                time.sleep(wait)
+        cache.parent.mkdir(parents=True, exist_ok=True)
+        cache.write_text(json.dumps(data, ensure_ascii=False))
+        return data
+
+    def _get(self, url: str, params: dict) -> dict | list:
         elapsed = time.monotonic() - self._last
         if elapsed < self.delay:
             time.sleep(self.delay - elapsed)
         self._last = time.monotonic()
-        url = f"{self.base_url}/{path.lstrip('/')}"
         log.info("GET %s %s", url, params)
         resp = self._client.get(url, params=params)
         resp.raise_for_status()
-        data = resp.json()
-        cache.parent.mkdir(parents=True, exist_ok=True)
-        cache.write_text(json.dumps(data, ensure_ascii=False))
-        return data
+        return resp.json()
 
     def tables(self) -> list[str]:
         return self.get_json("tables/")
