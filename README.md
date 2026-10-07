@@ -27,16 +27,24 @@ and filtered with `columnName=<col>&columnValue=<val>`. Tables that matter (see
 
 ## Status
 
-Steps 1–2 of `docs/handoff-2026-10.md` are done: MPs and plenary roll-call votes from 2015 on,
-with what Jaa and Ei meant per vote. MP-level votes, vote documents, initiatives and the join to
-`an external dataset` are not built yet.
+Steps 1–3 of `docs/handoff-2026-10.md` are done: MPs, plenary roll-call votes from 2015 on with
+what Jaa and Ei meant per vote, and each MP's choice and the documents per vote. Initiatives and
+the join to `an external dataset` are not built yet.
 
 ```bash
 .venv/bin/eduskunta load members      # MemberOfParliament, 27 requests
 .venv/bin/eduskunta load votes        # SaliDBAanestys 2015→, ~210 requests; --from-year/--to-year
 .venv/bin/eduskunta load directions   # session minutes, 1 request per session (~495)
+.venv/bin/eduskunta load mp-votes     # ≥3 requests per vote, ~4.5 h; resumable; --vote-id, --limit
+.venv/bin/eduskunta report mp-votes   # offline: coverage and every per-vote check that failed
 # every load: --refresh bypasses the cache, --db relocates the database
 ```
+
+**Offset paging is unreliable.** `pkStartValue` and `sortColumn` are ignored, and pages of a
+filtered table come back in no stable order: each request returns a random selection, so page 0
+and page 1 repeat some rows and miss others (vote 56880: 119 to 199 unique of its 199 rows per
+fetch, observed 2026-10-07). `load mp-votes` compensates by refetching (below). `load votes` and
+`load members` page the same way and do not; see `votes` caveats.
 
 ### `votes`
 
@@ -88,9 +96,87 @@ Coverage of the 2026-10-06 load, 10272 votes:
 - **Labels are the minutes' wording**, often "Mietintö" vs "X:n ehdotus N". Which side is the
   committee, the government or the opposition is a later, per-vote reading of `evidence`.
 
+- **`votes` may be short.** In 9 sessions `vote_number` has gaps (10 numbers). Two of them are
+  roll calls stated in the minutes: PTK 125/2024 vp vote 4 and PTK 130/2025 vp vote 1. They are
+  most likely lost to the unstable paging above; the other 8 are not in the parsed minutes and
+  are unverified. Not fixed yet.
+  ```sql
+  SELECT session_year, session_number, count(*), max(vote_number) FROM votes
+  GROUP BY 1, 2 HAVING count(*) != max(vote_number);
+  ```
+
 ```sql
 SELECT vote_id, session_date, title, jaa_label, ei_label, evidence, minutes_url
 FROM votes WHERE matter = 'HE 9/2015 vp';
+```
+
+### `mp_votes`, `vote_documents`
+
+| Table | One row per | From |
+|---|---|---|
+| `mp_votes` | MP per vote (`row_id` = `EdustajaId`): `person_id`, `group_code`, `choice` | `SaliDBAanestysEdustaja` |
+| `vote_documents` | document per vote (`row_id` = `AsiakirjaId`): e.g. `VaVM 1/2015` + URL | `SaliDBAanestysAsiakirja` |
+| `mp_vote_loads` | vote crawled: row counts, `fetch_attempts`, `counts_match`, `check_note` | the checks below |
+
+Only Finnish votes are crawled (`language = 'fi'`); MP rows exist under both language ids, and the
+2 Swedish-only votes have none here. `person_id` is `EdustajaHenkiloNumero`; first and last name
+are kept as given for auditing only. `choice` is `EdustajaAanestys` verbatim (`Jaa`, `Ei`,
+`Tyhjää`, `Poissa`); nothing is imputed. `group_code` is the raw abbreviation (`sd`, `kok`, `r`).
+
+**Fetching.** Because of the unstable paging, each vote's MP rows are refetched and merged by
+`EdustajaId` until there are `votes.total` of them, two draws in a row add nothing, or 8 draws are
+made. `fetch_attempts` records how many. The API sits behind CloudFront, which caches each URL, so
+asking for the same pages again returns the same bad draw (vote 36441: 127 of 199 unique four
+times running); draw n therefore uses `perPage = 101 − n`, a new URL. The local cache holds only
+the last draw, so the database row, not the cache, is the record of a vote.
+
+Budget votes link every budget motion: a 2015 talousarvio vote has 364 documents (TAA 1–364/2015
+and the VaVM). Lists over one page get one extra draw; there is no total to check them against.
+
+**Checks** (`mp_vote_loads`, listed by `report mp-votes`):
+- `counts_match = 1` when the per-MP Jaa/Ei/Tyhjää/Poissa counts equal the vote's
+  `jaa/ei/tyhjia/poissa`. Since the fetch stops at `votes.total` rows, this verifies the split,
+  not completeness by itself; a shortfall shows as a mismatch.
+- `check_note` lists every deviation: each differing bucket, choices outside the four, rows
+  without `person_id`, a person or document listed twice, rows of another vote, a row whose
+  content changed between draws.
+- `person_id`s missing from `members` are not rejected (no foreign key) but reported.
+- A vote that fails after the client's retries is left unmarked and retried on the next run.
+
+Coverage of the 2026-10-07 load: all 10270 Finnish votes, 2043722 MP rows (373 distinct
+`person_id`s, all in `members`, none missing), 2930304 document rows. No vote failed.
+
+| Year | Votes | MP rows | Refetched | Count mismatch | No documents |
+|---|---|---|---|---|---|
+| 2015 | 528 | 105072 | 24 | 0 | 20 |
+| 2016 | 842 | 167558 | 37 | 0 | 9 |
+| 2017 | 1113 | 221487 | 39 | 0 | 11 |
+| 2018 | 1354 | 269446 | 75 | 0 | 13 |
+| 2019 | 643 | 127954 | 26 | 0 | 17 |
+| 2020 | 863 | 171737 | 21 | 0 | 2 |
+| 2021 | 1110 | 220890 | 26 | 0 | 14 |
+| 2022 | 1029 | 204766 | 21 | 3 | 11 |
+| 2023 | 893 | 177707 | 20 | 0 | 14 |
+| 2024 | 1181 | 235019 | 25 | 0 | 30 |
+| 2025 | 487 | 96913 | 17 | 0 | 17 |
+| 2026 | 227 | 45173 | 67 | 0 | 26 |
+
+- **The 3 mismatches are a vacant seat, not missing data.** Votes 49119, 49121 and 49123
+  (PTK 45/2022 vp, 2022-04-27) each have one Poissa more in the vote totals than in the MP rows.
+  The seat is Ville Valkonen's (person_id 1483), whose term started 2022-04-29: the totals count
+  the empty seat as absent, the MP rows have no one there. Nothing is imputed.
+- **Refetching left 20 votes short on the first pass** (two fruitless draws in a row); reloading
+  them with `--vote-id` completed 17. `fetch_attempts` is from the last load.
+- **Documents:** 6580 votes have more than one page of documents, all on 11 budget matters;
+  within each matter every vote has the same count, which is the only completeness check there is.
+  184 votes have no document rows.
+- `check_note = 'documents_paged'` alone is bookkeeping, not an anomaly; no vote has any other
+  note.
+
+```sql
+-- how one MP voted, with what Jaa and Ei meant and the source
+SELECT v.session_date, v.matter, m.choice, v.jaa_label, v.ei_label, v.minutes_url
+FROM mp_votes m JOIN votes v USING (vote_id) WHERE m.person_id = 1306 ORDER BY v.started_at;
 ```
 
 ### `members` tables
@@ -141,7 +227,8 @@ party line; `Poissa` is absent, not opposed. Every claim carries its primary-sou
 ## Layout
 
 ```
-eduskuntapaatokset/   package: api.py (client), db.py (schema), members.py, votes.py, minutes.py
+eduskuntapaatokset/   package: api.py (client), db.py (schema), members.py, votes.py, minutes.py,
+                      mp_votes.py
 config/               taxonomy maps (eduskunta groups → vaalit.fi party labels; topics)
 data/                 SQLite + raw cache (gitignored; personal data, never commit)
 docs/                 handoff and recon notes
