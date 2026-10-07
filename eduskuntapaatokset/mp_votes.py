@@ -1,7 +1,8 @@
 """Per-MP choices (``SaliDBAanestysEdustaja``) and documents (``SaliDBAanestysAsiakirja``) per vote.
 
 Both tables ignore ``pkStartValue`` and are far too large to page whole, but filter by
-``AanestysId``: two pages of MP rows and one of documents per vote, ~3 requests. Only Finnish
+``AanestysId``: two pages of MP rows and one of documents per vote, 3 requests, more when the
+paging needs refetches or a budget vote lists hundreds of documents (~12 h in all). Only Finnish
 votes are crawled; MP rows exist under both language ids.
 
 Nothing is imputed: ``choice`` is ``EdustajaAanestys`` as given, identity is

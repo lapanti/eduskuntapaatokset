@@ -35,7 +35,7 @@ the join to `an external dataset` are not built yet.
 .venv/bin/eduskunta load members      # MemberOfParliament, 27 requests
 .venv/bin/eduskunta load votes        # SaliDBAanestys 2015→, ~210 requests; --from-year/--to-year
 .venv/bin/eduskunta load directions   # session minutes, 1 request per session (~495)
-.venv/bin/eduskunta load mp-votes     # ≥3 requests per vote, ~4.5 h; resumable; --vote-id, --limit
+.venv/bin/eduskunta load mp-votes     # 3–12 requests per vote (budget votes), ~12 h; resumable
 .venv/bin/eduskunta report mp-votes   # offline: coverage and every per-vote check that failed
 # every load: --refresh bypasses the cache, --db relocates the database
 ```
@@ -163,8 +163,10 @@ Coverage of the 2026-10-07 load: all 10270 Finnish votes, 2043722 MP rows (373 d
 
 - **The 3 mismatches are a vacant seat, not missing data.** Votes 49119, 49121 and 49123
   (PTK 45/2022 vp, 2022-04-27) each have one Poissa more in the vote totals than in the MP rows.
-  The seat is Ville Valkonen's (person_id 1483), whose term started 2022-04-29: the totals count
-  the empty seat as absent, the MP rows have no one there. Nothing is imputed.
+  No MP held the seat that day: Ilkka Kanerva's (kok, person_id 170) term ended 2022-04-14 (last
+  vote 2022-04-06), and Ville Valkonen (kok, 1483), present in later votes, started 2022-04-29
+  (`member_terms`). The totals count the empty seat as absent; the MP rows have no one there.
+  Nothing is imputed.
 - **Refetching left 20 votes short on the first pass** (two fruitless draws in a row); reloading
   them with `--vote-id` completed 17. `fetch_attempts` is from the last load.
 - **Documents:** 6580 votes have more than one page of documents, all on 11 budget matters;
