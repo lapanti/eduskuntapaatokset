@@ -19,7 +19,7 @@ from collections import Counter
 from collections.abc import Iterable
 from datetime import UTC, datetime
 
-from eduskuntapaatokset.api import Client
+from eduskuntapaatokset.api import PAGE_SIZE, Client
 from eduskuntapaatokset.db import insert_many, upsert
 from eduskuntapaatokset.votes import site_url
 
@@ -31,6 +31,10 @@ DOC_TABLE = "SaliDBAanestysAsiakirja"
 CHOICES = {"Jaa": "jaa", "Ei": "ei", "Tyhjää": "tyhjia", "Poissa": "poissa"}
 PROGRESS_EVERY = 100
 MAX_CONSECUTIVE_FAILURES = 20
+# a single draw often adds nothing new (vote 56880: 119–199 unique rows per fetch), so give up only
+# after two fruitless draws in a row
+MAX_FETCH_ATTEMPTS = 8
+MAX_IDLE_ATTEMPTS = 2
 
 
 def _int(v) -> int | None:
@@ -58,13 +62,28 @@ def document_row(r: dict) -> dict:
     }
 
 
-def _dedupe(rows: Iterable[dict]) -> tuple[list[dict], int]:
-    """Drop repeats of the same source row (``row_id``), e.g. from overlapping offset pages."""
-    rows = list(rows)
-    seen: dict[int, dict] = {}
-    for r in rows:
-        seen.setdefault(r["row_id"], r)
-    return list(seen.values()), len(rows) - len(seen)
+class _Union:
+    """Rows of one vote merged by source row id across fetch attempts."""
+
+    def __init__(self, vote_id: int):
+        self.vote_id = vote_id
+        self.rows: dict[int, dict] = {}
+        self.foreign: set[int] = set()
+        self.conflicts: set[int] = set()
+
+    def add(self, rows: Iterable[dict]) -> int:
+        """Merge *rows*; return how many row ids were new."""
+        new = 0
+        for r in rows:
+            if r["vote_id"] != self.vote_id:
+                # the filter returned another vote's row: not this vote's data, not stored
+                self.foreign.add(r["row_id"])
+            elif (old := self.rows.get(r["row_id"])) is None:
+                self.rows[r["row_id"]] = r
+                new += 1
+            elif old != r:
+                self.conflicts.add(r["row_id"])
+        return new
 
 
 def check_counts(vote: sqlite3.Row | dict, mp_rows: list[dict],
@@ -100,25 +119,47 @@ def check_counts(vote: sqlite3.Row | dict, mp_rows: list[dict],
 
 def fetch_vote(client: Client, vote: sqlite3.Row | dict, *,
                refresh: bool = False) -> tuple[list[dict], list[dict], dict]:
-    """MP rows, document rows and the ``mp_vote_loads`` row for one vote. Does not write."""
+    """MP rows, document rows and the ``mp_vote_loads`` row for one vote. Does not write.
+
+    Offset pages of a filtered table are not stably ordered: each request returns a random
+    selection, so two pages repeat some rows and miss others (vote 56880: 184 of 199 unique on
+    one fetch). MP rows are therefore refetched, bypassing the cache, and merged by
+    ``EdustajaId`` until there are ``votes.total`` of them, two attempts in a row add nothing
+    new, or ``MAX_FETCH_ATTEMPTS`` is reached; a shortfall then shows up in the count check. The cache
+    keeps only the last attempt's pages; a rerun from it refetches the same way.
+    """
     vote_id = vote["vote_id"]
-    raw_mp = [mp_vote_row(r) for r in client.rows(MP_TABLE, column="AanestysId",
-                                                  value=str(vote_id), refresh=refresh)]
-    raw_docs = [document_row(r) for r in client.rows(DOC_TABLE, column="AanestysId",
-                                                     value=str(vote_id), refresh=refresh)]
+
+    def fetch(table, row, fresh):
+        return [row(r) for r in client.rows(table, column="AanestysId", value=str(vote_id),
+                                            refresh=refresh or fresh)]
+
+    mp = _Union(vote_id)
+    attempts = idle = 0
+    while True:
+        attempts += 1
+        idle = idle + 1 if mp.add(fetch(MP_TABLE, mp_vote_row, attempts > 1)) == 0 else 0
+        if (vote["total"] is None or len(mp.rows) >= vote["total"]
+                or attempts >= MAX_FETCH_ATTEMPTS or idle >= MAX_IDLE_ATTEMPTS):
+            break
+    docs = _Union(vote_id)
+    raw_docs = fetch(DOC_TABLE, document_row, False)
+    docs.add(raw_docs)
     notes = []
-    foreign = [r for r in raw_mp + raw_docs if r["vote_id"] != vote_id]
-    if foreign:
-        # the filter returned another vote's rows: not this vote's data, so not stored
-        notes.append(f"foreign_rows {len(foreign)}")
-    mp_rows, mp_repeat = _dedupe(r for r in raw_mp if r["vote_id"] == vote_id)
-    docs, doc_repeat = _dedupe(r for r in raw_docs if r["vote_id"] == vote_id)
-    if mp_repeat or doc_repeat:
-        notes.append(f"repeated_source_rows {mp_repeat + doc_repeat}")
-    match, check = check_counts(vote, mp_rows, docs)
-    load = {"vote_id": vote_id, "mp_rows": len(mp_rows), "document_rows": len(docs),
-            "counts_match": int(match), "check_note": "; ".join(check + notes) or None}
-    return mp_rows, docs, load
+    if len(raw_docs) > PAGE_SIZE:
+        # more than one page: subject to the same unstable order, so fetch once more
+        docs.add(fetch(DOC_TABLE, document_row, True))
+        notes.append("documents_paged")
+    if mp.foreign or docs.foreign:
+        notes.append(f"foreign_rows {len(mp.foreign) + len(docs.foreign)}")
+    if mp.conflicts or docs.conflicts:
+        notes.append(f"conflicting_row {len(mp.conflicts) + len(docs.conflicts)}")
+    mp_rows, doc_rows = list(mp.rows.values()), list(docs.rows.values())
+    match, check = check_counts(vote, mp_rows, doc_rows)
+    load = {"vote_id": vote_id, "mp_rows": len(mp_rows), "document_rows": len(doc_rows),
+            "fetch_attempts": attempts, "counts_match": int(match),
+            "check_note": "; ".join(check + notes) or None}
+    return mp_rows, doc_rows, load
 
 
 def store_vote(conn: sqlite3.Connection, mp_rows: list[dict], docs: list[dict], load: dict,
@@ -155,8 +196,8 @@ def load_mp_votes(client: Client, conn: sqlite3.Connection, *, vote_ids: list[in
         log.warning("not in votes, skipped: %s", missing)
     if limit is not None:
         votes = votes[:limit]
-    stats = {"votes": 0, "mp_rows": 0, "documents": 0, "mismatches": 0, "noted": 0,
-             "failed": []}
+    stats = {"votes": 0, "mp_rows": 0, "documents": 0, "refetched": 0, "mismatches": 0,
+             "noted": 0, "failed": []}
     started = time.monotonic()
     consecutive = 0
     for i, vote in enumerate(votes, 1):
@@ -178,6 +219,7 @@ def load_mp_votes(client: Client, conn: sqlite3.Connection, *, vote_ids: list[in
         stats["votes"] += 1
         stats["mp_rows"] += load["mp_rows"]
         stats["documents"] += load["document_rows"]
+        stats["refetched"] += load["fetch_attempts"] > 1
         stats["mismatches"] += not load["counts_match"]
         stats["noted"] += load["check_note"] is not None
         if not load["counts_match"]:
@@ -185,8 +227,9 @@ def load_mp_votes(client: Client, conn: sqlite3.Connection, *, vote_ids: list[in
         if i % PROGRESS_EVERY == 0 or i == len(votes):
             rate = i / max(time.monotonic() - started, 1e-9)
             eta = (len(votes) - i) / rate if rate else 0
-            log.info("progress %d/%d votes, %.2f votes/s, ETA %dh%02dm, %d mismatches, %d failed",
-                     i, len(votes), rate, eta // 3600, eta % 3600 // 60, stats["mismatches"],
+            log.info("progress %d/%d votes, %.2f votes/s, ETA %dh%02dm, %d refetched, "
+                     "%d mismatches, %d failed", i, len(votes), rate, eta // 3600,
+                     eta % 3600 // 60, stats["refetched"], stats["mismatches"],
                      len(stats["failed"]))
     return stats
 
@@ -202,6 +245,7 @@ def mp_votes_report(conn: sqlite3.Connection) -> dict:
         "not_finnish": one("SELECT count(*) FROM votes WHERE language != 'fi'"),
         "mp_rows": one("SELECT count(*) FROM mp_votes"),
         "documents": one("SELECT count(*) FROM vote_documents"),
+        "refetched": one("SELECT count(*) FROM mp_vote_loads WHERE fetch_attempts > 1"),
         "no_documents": one("SELECT count(*) FROM mp_vote_loads WHERE document_rows = 0"),
         "mismatches": conn.execute(
             "SELECT l.vote_id, l.check_note, v.result_url FROM mp_vote_loads l "

@@ -1,6 +1,8 @@
 """MP and document rows modelled on real vote 36091 (fetched 2026-10-07): 168 Jaa, 20 Ei, 0 Tyhjää,
 11 Poissa, two pages of MP rows, one document."""
 
+from collections import Counter
+
 import httpx
 from test_votes import COLS, FI_2015
 
@@ -29,8 +31,15 @@ def mp_rows(vote_id="36091", jaa=168, ei=20, poissa=11):
     return rows
 
 
-def handler_for(mp: dict[str, list], docs: dict[str, list], failing=(), overlap=0):
-    """Serve *mp*/*docs* rows per AanestysId, 100 per page; *overlap* repeats rows across pages."""
+def handler_for(mp: dict[str, list], docs: dict[str, list], failing=(), overlap=0,
+                short=0):
+    """Serve *mp*/*docs* rows per AanestysId, 100 per page; *overlap* repeats rows across pages.
+
+    The first *short* fetches of a vote's MP rows behave like the real API on a bad draw: page 1
+    repeats 50 rows of page 0, so only 149 of the vote's 199 rows come back.
+    """
+    fetches = Counter()
+
     def handler(request):
         p = request.url.params
         vote_id = p["columnValue"]
@@ -38,6 +47,11 @@ def handler_for(mp: dict[str, list], docs: dict[str, list], failing=(), overlap=
             return httpx.Response(500)
         if "Edustaja" in request.url.path:
             rows, page = mp.get(vote_id, []), int(p["page"])
+            fetches[vote_id] += page == 0
+            if fetches[vote_id] <= short:
+                chunk = rows[:100] if page == 0 else rows[50:149]
+                return httpx.Response(200, json={"columnNames": MP_COLS, "rowData": chunk,
+                                                 "hasMore": page == 0})
             start = max(page * 100 - overlap * page, 0)
             chunk = rows[start:start + 100]
             return httpx.Response(200, json={"columnNames": MP_COLS, "rowData": chunk,
@@ -75,8 +89,8 @@ def test_load_pages_checks_counts_and_resumes(tmp_path):
 
     with client(tmp_path, handler) as c:
         stats = load_mp_votes(c, conn)
-        assert stats == {"votes": 1, "mp_rows": 199, "documents": 1, "mismatches": 0, "noted": 0,
-                         "failed": []}
+        assert stats == {"votes": 1, "mp_rows": 199, "documents": 1, "refetched": 0,
+                         "mismatches": 0, "noted": 0, "failed": []}
         assert len(requests) == 3  # two MP pages, one document page
         assert load_mp_votes(c, conn)["votes"] == 0  # resumed: nothing pending
     assert len(requests) == 3
@@ -107,7 +121,7 @@ def test_mismatch_and_anomalies_are_stored_and_noted(tmp_path):
     match, note = conn.execute("SELECT counts_match, check_note FROM mp_vote_loads").fetchone()
     assert match == 0
     assert note == ("jaa rows 166 vote 168; ei rows 21 vote 20; unknown_choice 'Tyhjä'×1; "
-                    "missing_person_id 1; duplicate_person_id 2005; repeated_source_rows 6")
+                    "missing_person_id 1; duplicate_person_id 2005")  # page overlap is not noted
     assert conn.execute("SELECT count(*) FROM mp_votes").fetchone()[0] == 199  # nothing dropped
     assert conn.execute("SELECT choice FROM mp_votes WHERE row_id = ?",
                         (int(rows[5][0]),)).fetchone()[0] == "Tyhjä"
@@ -116,6 +130,28 @@ def test_mismatch_and_anomalies_are_stored_and_noted(tmp_path):
     assert report["missing_person_rows"] == 1
     assert [tuple(r) for r in report["unknown_persons"]] == [(99999, "X", "Y6", 1)]
     assert report["mismatches"][0]["vote_id"] == 36091
+
+
+def test_incomplete_fetch_is_refetched_until_complete(tmp_path):
+    conn = setup(tmp_path)
+    with client(tmp_path, handler_for({"36091": mp_rows()}, {"36091": [DOC]}, short=1)) as c:
+        stats = load_mp_votes(c, conn)
+    assert stats["refetched"] == 1 and stats["mismatches"] == 0
+    assert tuple(conn.execute("SELECT mp_rows, fetch_attempts, counts_match, check_note "
+                              "FROM mp_vote_loads").fetchone()) == (199, 2, 1, None)
+    assert mp_votes_report(conn)["refetched"] == 1
+
+
+def test_refetch_stops_when_nothing_new_and_reports_shortfall(tmp_path):
+    conn = setup(tmp_path)
+    with client(tmp_path, handler_for({"36091": mp_rows()}, {}, short=99)) as c:
+        stats = load_mp_votes(c, conn)
+    assert stats["failed"] == [] and stats["mismatches"] == 1
+    row = conn.execute("SELECT mp_rows, fetch_attempts, counts_match, check_note "
+                       "FROM mp_vote_loads").fetchone()
+    assert tuple(row) == (149, 3, 0, "jaa rows 148 vote 168; ei rows 1 vote 20; "
+                                     "poissa rows 0 vote 11")
+    assert conn.execute("SELECT count(*) FROM mp_votes").fetchone()[0] == 149
 
 
 def test_failing_vote_is_skipped_unmarked_and_retried_later(tmp_path):

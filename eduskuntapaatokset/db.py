@@ -126,6 +126,7 @@ CREATE TABLE IF NOT EXISTS mp_vote_loads (
     vote_id INTEGER PRIMARY KEY REFERENCES votes(vote_id) ON DELETE CASCADE,
     mp_rows INTEGER NOT NULL,
     document_rows INTEGER NOT NULL,
+    fetch_attempts INTEGER NOT NULL,    -- MP-row fetches merged; offset pages return random subsets
     counts_match INTEGER NOT NULL,      -- Jaa/Ei/Tyhjää/Poissa counts equal votes.jaa/ei/tyhjia/poissa
     check_note TEXT,                    -- every deviation found, or NULL
     loaded_at TEXT NOT NULL
