@@ -256,7 +256,8 @@ def mp_votes_report(conn: sqlite3.Connection) -> dict:
             "JOIN votes v USING (vote_id) WHERE l.counts_match = 0 ORDER BY l.vote_id").fetchall(),
         "noted": conn.execute(
             "SELECT vote_id, check_note FROM mp_vote_loads WHERE counts_match = 1 "
-            "AND check_note IS NOT NULL ORDER BY vote_id").fetchall(),
+            "AND check_note IS NOT NULL AND check_note != 'documents_paged' "  # bookkeeping only
+            "ORDER BY vote_id").fetchall(),
         "unknown_persons": conn.execute(
             "SELECT person_id, min(first_name), min(last_name), count(DISTINCT vote_id) "
             "FROM mp_votes WHERE person_id IS NOT NULL "
