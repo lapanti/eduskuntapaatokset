@@ -12,6 +12,7 @@ from eduskuntapaatokset.api import Client
 from eduskuntapaatokset.db import DEFAULT_DB_PATH, connect
 from eduskuntapaatokset.members import load_members
 from eduskuntapaatokset.minutes import load_directions
+from eduskuntapaatokset.mp_votes import load_mp_votes, mp_votes_report
 from eduskuntapaatokset.votes import FIRST_YEAR, load_votes
 
 
@@ -103,6 +104,66 @@ def load_directions_cmd(ctx: click.Context, db: Path, refresh: bool):
         conn.close()
     click.echo("directions: " + ", ".join(f"{v} {k.replace('_', ' ')}"
                                           for k, v in stats.items()) + f" → {db}")
+
+
+@load.command("mp-votes")
+@load_options
+@click.option("--vote-id", "vote_ids", type=int, multiple=True,
+              help="Load (or reload) only these votes. Repeatable.")
+@click.option("--limit", type=int, default=None, help="Stop after N votes.")
+@click.pass_context
+def load_mp_votes_cmd(ctx: click.Context, db: Path, refresh: bool, vote_ids: tuple[int, ...],
+                      limit: int | None):
+    """SaliDBAanestysEdustaja + SaliDBAanestysAsiakirja → mp_votes, vote_documents (resumable)."""
+    conn = connect(db)
+    try:
+        with Client(cache_dir=ctx.obj["cache_dir"]) as c:
+            stats = load_mp_votes(c, conn, vote_ids=list(vote_ids) or None, limit=limit,
+                                  refresh=refresh)
+        click.echo(f"mp-votes: {stats['votes']} votes, {stats['mp_rows']} MP rows, "
+                   f"{stats['documents']} documents, {stats['refetched']} refetched, "
+                   f"{stats['mismatches']} count mismatches, "
+                   f"{stats['noted']} noted, {len(stats['failed'])} failed → {db}")
+        if stats["failed"]:
+            click.echo("failed (rerun to retry): " + " ".join(map(str, stats["failed"])))
+        echo_mp_votes_report(conn)
+    finally:
+        conn.close()
+
+
+@main.group()
+def report():
+    """Offline summaries of what is stored; never fetches."""
+
+
+@report.command("mp-votes")
+@click.option("--db", type=click.Path(path_type=Path), default=DEFAULT_DB_PATH, show_default=True)
+def report_mp_votes_cmd(db: Path):
+    """Coverage of mp_votes and every anomaly found by the per-vote checks."""
+    conn = connect(db)
+    try:
+        echo_mp_votes_report(conn)
+    finally:
+        conn.close()
+
+
+def echo_mp_votes_report(conn) -> None:
+    r = mp_votes_report(conn)
+    click.echo(f"\nloaded {r['loaded']} of {r['fi_votes']} Finnish votes, {r['remaining']} "
+               f"remaining ({r['not_finnish']} non-Finnish votes not crawled); "
+               f"{r['mp_rows']} MP rows, {r['documents']} documents, "
+               f"{r['refetched']} votes needed MP rows refetched, "
+               f"{r['no_documents']} votes without documents, "
+               f"{r['missing_person_rows']} MP rows without person_id")
+    click.echo(f"count mismatches: {len(r['mismatches'])}")
+    for m in r["mismatches"]:
+        click.echo(f"  {m['vote_id']}: {m['check_note']}  {m['result_url']}")
+    click.echo(f"counts match but noted: {len(r['noted'])}")
+    for n in r["noted"]:
+        click.echo(f"  {n['vote_id']}: {n['check_note']}")
+    click.echo(f"person_id not in members: {len(r['unknown_persons'])}")
+    for pid, first, last, votes in r["unknown_persons"]:
+        click.echo(f"  {pid}: {first} {last} (as given), {votes} votes")
 
 
 if __name__ == "__main__":
