@@ -32,9 +32,10 @@ what Jaa and Ei meant per vote, and each MP's choice and the documents per vote.
 the join to `an external dataset` are not built yet.
 
 ```bash
-.venv/bin/eduskunta load members      # MemberOfParliament, 27 requests
-.venv/bin/eduskunta load votes        # SaliDBAanestys 2015→, ~210 requests; --from-year/--to-year
-.venv/bin/eduskunta load directions   # session minutes, 1 request per session (~495)
+.venv/bin/eduskunta load members      # MemberOfParliament, 3 draws of 27–28 pages (~84 requests)
+.venv/bin/eduskunta load votes        # SaliDBAanestys 2015→, 3 draws per year (~650 requests);
+                                      #   --from-year/--to-year, or --minutes-id "PTK n/yyyy vp"
+.venv/bin/eduskunta load directions   # session minutes, 1 request per session (~496)
 .venv/bin/eduskunta load mp-votes     # 3–12 requests per vote (budget votes), ~12 h; resumable
 .venv/bin/eduskunta report mp-votes   # offline: coverage and every per-vote check that failed
 .venv/bin/eduskunta person --person-id 1306 --json   # offline, read-only: one MP's record
@@ -42,16 +43,28 @@ the join to `an external dataset` are not built yet.
 ```
 
 **Offset paging is unreliable.** `pkStartValue` and `sortColumn` are ignored, and pages of a
-filtered table come back in no stable order: each request returns a random selection, so page 0
-and page 1 repeat some rows and miss others (vote 56880: 119 to 199 unique of its 199 rows per
-fetch, observed 2026-10-07). `load mp-votes` compensates by refetching (below). `load votes` and
-`load members` page the same way and do not; see `votes` caveats.
+filtered table can come back in no stable order: each request returns a random selection, so
+page 0 and page 1 repeat some rows and miss others (vote 56880: 119 to 199 unique of its 199 rows
+per fetch, observed 2026-10-07). Every paged load therefore goes through
+`api.Client.complete_rows`: the whole result is drawn repeatedly, draw n with `perPage = 101 − n`
+(a new URL, past CloudFront's per-URL cache), merged by primary key, until a target count is
+reached (MP rows: the vote's total), two draws in a row add nothing, or 30 draws (reported as not
+converged). A result that fits on one page is taken whole. A draw CloudFront served from its cache
+(`x-cache: Hit`) is not counted as fruitless; none occurred in the 2026-10-08 reload. A row that
+differs between draws is counted as a conflict and its latest version kept, since draw 1 may come
+from the local cache.
+
+`SaliDBAanestys` by year and `MemberOfParliament` turned out stable: on the 2026-10-08 reload,
+draws 2 and 3 added no row to any year or to the members, so the single-pass loads before it had
+lost nothing. The instability is observed on `SaliDBAanestysEdustaja` and
+`SaliDBAanestysAsiakirja`.
 
 ### `votes`
 
 One row per plenary roll-call vote (`vote_id` = `AanestysId`). Each vote exists once per language
 with different ids; the Finnish row is kept, and the Swedish one only when no Finnish row exists
-(2 votes). `session_date` comes from the vote's local start time, because `IstuntoPvm` is
+(2 votes, below). Each year's rows of both languages are merged over all draws before a language
+is picked. `session_date` comes from the vote's local start time, because `IstuntoPvm` is
 UTC-shifted on recent rows (7735 of 10270 differ). Annulled votes are kept with `annulled = 1`.
 Relative paths become `https://www.eduskunta.fi/…` URLs (`minutes_url`, `matter_url`, `result_url`).
 
@@ -65,7 +78,8 @@ vote's own totals. Titles that spell out "… JAA / … EI" (2025 on) are parsed
 `title_jaa_label`/`title_ei_label` as a cross-check; a disagreement would null the labels.
 Nothing is inferred from title order or party line.
 
-Coverage of the 2026-10-06 load, 10272 votes:
+Coverage of the 2026-10-08 load, 10277 votes (the 2026-10-06 load plus the 5 votes of
+PTK 94/2026 vp, held 2026-10-07; no other vote added, removed or changed):
 
 | Year | Votes | Labelled | Not found in minutes | Tally mismatch |
 |---|---|---|---|---|
@@ -80,31 +94,67 @@ Coverage of the 2026-10-06 load, 10272 votes:
 | 2023 | 894 | 890 | 4 | 0 |
 | 2024 | 1181 | 1177 | 4 | 0 |
 | 2025 | 487 | 479 | 8 | 0 |
-| 2026 | 227 | 225 | 2 | 0 |
+| 2026 | 232 | 225 | 7 | 0 |
 
 - **Cross-check:** all 582 votes with an explicit JAA/EI title agree with the minutes; none disagree.
 - **Title order is not evidence.** As a parser diagnostic only (not stored), the "A / B" titles
   before 2025 were compared with the minutes labels: 8024 agree with "A = Jaa", 284 cannot be
   compared, and 1 is reversed. Vote 47449 is titled "Pöydällepanon ajankohta, Mika Niikko / Aki
   Lindeń", but its minutes (PTK 114/2021 vp) put Lindén's proposal on Jaa, with a matching tally.
-- **Unlabelled (`jaa_label IS NULL`, 52 votes):** `direction_note` says why. The 49
+- **Unlabelled (`jaa_label IS NULL`, 57 votes):** `direction_note` says why. The 54
   `not_in_minutes_or_ambiguous` are 14 annulled votes, the 2 Swedish-only votes (minutes in
-  Swedish), and 33 votes stated in other sentence shapes (e.g. prime-minister election, urgency
-  votes "julistaminen kiireelliseksi"). The 3 `tally_mismatch` votes (43875, 43877, 43879) have minutes stating one more absent
-  MP than the vote row. Treat all 52 as direction unknown.
+  Swedish), 33 votes stated in other sentence shapes (e.g. prime-minister election, urgency
+  votes "julistaminen kiireelliseksi"), and the 5 votes of PTK 94/2026 vp, which the minutes text
+  fetched on 2026-10-08 does not state (rerun `load directions --refresh` later). The 3
+  `tally_mismatch` votes (43875, 43877, 43879) have minutes stating one more absent MP than the
+  vote row. Treat all 57 as direction unknown.
 - **`label_untrimmed` (14 votes):** a speaker heading or motion text ran into the label. The
   direction is sound; read `evidence` for the wording.
 - **Labels are the minutes' wording**, often "Mietintö" vs "X:n ehdotus N". Which side is the
   committee, the government or the opposition is a later, per-vote reading of `evidence`.
 
-- **`votes` may be short.** In 9 sessions `vote_number` has gaps (10 numbers). Two of them are
-  roll calls stated in the minutes: PTK 125/2024 vp vote 4 and PTK 130/2025 vp vote 1. They are
-  most likely lost to the unstable paging above; the other 8 are not in the parsed minutes and
-  are unverified. Not fixed yet.
+- **`vote_number` gaps: 10 numbers in 9 sessions, none in avoindata.** They are not paging
+  losses. Each was checked on 2026-10-08 against:
+  - (a) `SaliDBAanestys` by year, over 3 draws;
+  - (b) `SaliDBAanestys` filtered on `AanestysPoytakirja` (one session; Finnish rows only, one
+    page except PTK 84/2015);
+  - (c) the eduskunta.fi search, `POST https://www.eduskunta.fi/api/search` with
+    `{"query": "<year>-<session>-<number>", "category": "aanestys"}`, an exact `id` match;
+    positive control `2015-28-3`;
+  - (d) the session minutes.
+
+  For the two that are real roll calls, the unused `AanestysId`s between their neighbours also
+  return no row in `SaliDBAanestys` or `SaliDBAanestysEdustaja`.
+
+  | Session | # | (a), (b) avoindata | (c) eduskunta.fi search | (d) minutes |
+  |---|---|---|---|---|
+  | PTK 84/2015 vp | 27 | absent | annulled (`aanestysmitatoity`), 145–28–0–26 | not stated |
+  | PTK 125/2020 vp | 1 | absent | annulled, 34–25–0–140 | not stated |
+  | PTK 143/2020 vp | 2 | absent | annulled, 33–22–0–144 | not stated |
+  | PTK 118/2021 vp | 1 | absent | annulled, 114–33–1–51 | not stated |
+  | PTK 118/2021 vp | 2 | absent | annulled, 114–33–1–51 | not stated |
+  | PTK 81/2022 vp | 44 | absent | annulled, 88–64–0–47 | not stated |
+  | PTK 62/2023 vp | 16 | absent | annulled, 130–24–0–45 | not stated |
+  | PTK 47/2024 vp | 1 | absent | annulled, 6–1–0–192 | not stated |
+  | PTK 125/2024 vp | 4 | absent; ids 53327–53331 empty | **not annulled**, 119–53–0–27, "Liitteen verotaulukko 1, mietintö / Joona Räsänen" | stated |
+  | PTK 130/2025 vp | 1 | absent; ids 55840–55844 empty | no match (hits for #10–19 of the session only) | stated |
+
+  (Results are given as jaa–ei–tyhjiä–poissa.) Eight are annulled votes that avoindata leaves
+  out; 15 other annulled votes are in it. **Two roll calls are missing from the source, with no MP
+  rows:** PTK 125/2024 vp vote 4 and PTK 130/2025 vp vote 1. Their MPs' choices are unknown
+  here; the search result for the first carries per-MP rows but no `AanestysId`, and nothing is
+  loaded from it. Minutes:
+  `https://www.eduskunta.fi/valtiopaivaasiakirjat/PTK+125/2024`,
+  `https://www.eduskunta.fi/valtiopaivaasiakirjat/PTK+130/2025`.
   ```sql
   SELECT session_year, session_number, count(*), max(vote_number) FROM votes
   GROUP BY 1, 2 HAVING count(*) != max(vote_number);
   ```
+  A missing *last* vote of a session leaves no gap and would not show here.
+- **Swedish-only votes (2):** no Finnish row in any draw. 43904 (PR 80/2019 rd vote 1) has
+  `annulled = 0` here, but the search marks it annulled with 0–0–0–199. 51454 (PR 73/2023 rd
+  vote 21) is a real vote: the search has it, Finnish title included, not annulled,
+  162–15–0–22. One vote has no Swedish twin: 55510 (PTK 69/2025 vp vote 16).
 
 ```sql
 SELECT vote_id, session_date, title, jaa_label, ei_label, evidence, minutes_url
@@ -144,8 +194,9 @@ and the VaVM). Lists over one page get one extra draw; there is no total to chec
 - `person_id`s missing from `members` are not rejected (no foreign key) but reported.
 - A vote that fails after the client's retries is left unmarked and retried on the next run.
 
-Coverage of the 2026-10-07 load: all 10270 Finnish votes, 2043722 MP rows (373 distinct
-`person_id`s, all in `members`, none missing), 2930304 document rows. No vote failed.
+Coverage of the 2026-10-07 load plus the 5 votes added 2026-10-08: all 10275 Finnish votes,
+2044717 MP rows (373 distinct `person_id`s, all in `members`, none missing), 2930307 document
+rows. No vote failed.
 
 | Year | Votes | MP rows | Refetched | Count mismatch | No documents |
 |---|---|---|---|---|---|
@@ -160,7 +211,7 @@ Coverage of the 2026-10-07 load: all 10270 Finnish votes, 2043722 MP rows (373 d
 | 2023 | 893 | 177707 | 20 | 0 | 14 |
 | 2024 | 1181 | 235019 | 25 | 0 | 30 |
 | 2025 | 487 | 96913 | 17 | 0 | 17 |
-| 2026 | 227 | 45173 | 67 | 0 | 26 |
+| 2026 | 232 | 46168 | 72 | 0 | 28 |
 
 - **The 3 mismatches are a vacant seat, not missing data.** Votes 49119, 49121 and 49123
   (PTK 45/2022 vp, 2022-04-27) each have one Poissa more in the vote totals than in the MP rows.
@@ -172,7 +223,7 @@ Coverage of the 2026-10-07 load: all 10270 Finnish votes, 2043722 MP rows (373 d
   them with `--vote-id` completed 17. `fetch_attempts` is from the last load.
 - **Documents:** 6580 votes have more than one page of documents, all on 11 budget matters;
   within each matter every vote has the same count, which is the only completeness check there is.
-  184 votes have no document rows.
+  186 votes have no document rows.
 - `check_note = 'documents_paged'` alone is bookkeeping, not an anomaly; no vote has any other
   note.
 
@@ -195,8 +246,10 @@ FROM mp_votes m JOIN votes v USING (vote_id) WHERE m.person_id = 1306 ORDER BY v
 Dates are ISO text. `birth_year` and some death dates are year-only in the source. Group codes stay
 raw (`r01`, `sd01`); mapping them to vaalit.fi party labels belongs to the join step.
 
-Caveats observed in the 2026-10-06 load: 2677 MPs. The source of the 2705 in the table above is
-unknown; `tables/counts` gives import deltas, not totals. Every member's primary source is its
+Caveats observed in the 2026-10-06 load and the 2026-10-08 reload (3 draws, merged by `personId`):
+2677 MPs both times, none added or removed. The only row that changed is person_id 1274, whose
+XML had gained profession, home municipality and career between the two dates; the later version
+is stored. The source of the 2705 in the table above is still unknown; `tables/counts` gives import deltas, not totals. Every member's primary source is its
 `members.source_url`, i.e.
 `https://avoindata.eduskunta.fi/api/v1/tables/MemberOfParliament/rows?columnName=personId&columnValue=<person_id>`.
 
