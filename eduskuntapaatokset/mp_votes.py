@@ -17,10 +17,9 @@ import logging
 import sqlite3
 import time
 from collections import Counter
-from collections.abc import Iterable
 from datetime import UTC, datetime
 
-from eduskuntapaatokset.api import PAGE_SIZE, Client
+from eduskuntapaatokset.api import Client
 from eduskuntapaatokset.db import insert_many, upsert
 from eduskuntapaatokset.votes import site_url
 
@@ -32,10 +31,8 @@ DOC_TABLE = "SaliDBAanestysAsiakirja"
 CHOICES = {"Jaa": "jaa", "Ei": "ei", "Tyhjää": "tyhjia", "Poissa": "poissa"}
 PROGRESS_EVERY = 100
 MAX_CONSECUTIVE_FAILURES = 20
-# a single draw often adds nothing new (vote 56880: 119–199 unique rows per fetch), so give up only
-# after two fruitless draws in a row; draw n uses perPage 101 - n
+# vote 56880: 119–199 unique rows per draw; the client stops earlier after two fruitless draws
 MAX_FETCH_ATTEMPTS = 8
-MAX_IDLE_ATTEMPTS = 2
 
 
 def _int(v) -> int | None:
@@ -61,30 +58,6 @@ def document_row(r: dict) -> dict:
         "document": r.get("Asiakirja") or "",
         "document_url": site_url(r.get("AsiakirjaUrl")),
     }
-
-
-class _Union:
-    """Rows of one vote merged by source row id across fetch attempts."""
-
-    def __init__(self, vote_id: int):
-        self.vote_id = vote_id
-        self.rows: dict[int, dict] = {}
-        self.foreign: set[int] = set()
-        self.conflicts: set[int] = set()
-
-    def add(self, rows: Iterable[dict]) -> int:
-        """Merge *rows*; return how many row ids were new."""
-        new = 0
-        for r in rows:
-            if r["vote_id"] != self.vote_id:
-                # the filter returned another vote's row: not this vote's data, not stored
-                self.foreign.add(r["row_id"])
-            elif (old := self.rows.get(r["row_id"])) is None:
-                self.rows[r["row_id"]] = r
-                new += 1
-            elif old != r:
-                self.conflicts.add(r["row_id"])
-        return new
 
 
 def check_counts(vote: sqlite3.Row | dict, mp_rows: list[dict],
@@ -122,47 +95,32 @@ def fetch_vote(client: Client, vote: sqlite3.Row | dict, *,
                refresh: bool = False) -> tuple[list[dict], list[dict], dict]:
     """MP rows, document rows and the ``mp_vote_loads`` row for one vote. Does not write.
 
-    Offset pages of a filtered table are not stably ordered: each request returns a random
-    selection, so two pages repeat some rows and miss others (vote 56880: 184 of 199 unique on
-    one fetch). MP rows are therefore refetched, bypassing both the local cache and CloudFront's
-    (each retry uses a smaller ``perPage``, hence a new URL), and merged by
-    ``EdustajaId`` until there are ``votes.total`` of them, two attempts in a row add nothing
-    new, or ``MAX_FETCH_ATTEMPTS`` is reached; a shortfall then shows up in the count check. The cache
-    keeps only the last attempt's pages; a rerun from it refetches the same way.
+    Offset pages of a filtered table are not stably ordered (see ``Client.complete_rows``;
+    vote 56880: 184 of 199 unique on one fetch). MP rows are drawn until there are
+    ``votes.total`` of them, two draws in a row add nothing new, or ``MAX_FETCH_ATTEMPTS`` is
+    reached; a shortfall then shows up in the count check. Every draw has its own URL, so a rerun
+    from the cache reads draw 1 locally and refetches the rest.
     """
     vote_id = vote["vote_id"]
-
-    def fetch(table, row, attempt):
-        # CloudFront caches each URL, so asking again for the same pages returns the same bad
-        # draw; a different perPage is a different URL and a fresh draw from the origin
-        return [row(r) for r in client.rows(table, column="AanestysId", value=str(vote_id),
-                                            per_page=PAGE_SIZE - attempt + 1,
-                                            refresh=refresh or attempt > 1)]
-
-    mp = _Union(vote_id)
-    attempts = idle = 0
-    while True:
-        attempts += 1
-        idle = idle + 1 if mp.add(fetch(MP_TABLE, mp_vote_row, attempts)) == 0 else 0
-        if (vote["total"] is None or len(mp.rows) >= vote["total"]
-                or attempts >= MAX_FETCH_ATTEMPTS or idle >= MAX_IDLE_ATTEMPTS):
-            break
-    docs = _Union(vote_id)
-    raw_docs = fetch(DOC_TABLE, document_row, 1)
-    docs.add(raw_docs)
+    by_vote = {"column": "AanestysId", "value": str(vote_id), "refresh": refresh}
+    mp = client.complete_rows(MP_TABLE, key="EdustajaId", target=vote["total"],
+                              max_draws=MAX_FETCH_ATTEMPTS if vote["total"] is not None else 1,
+                              **by_vote)
+    # documents have no total to draw towards: one draw, and one more when it spanned pages
+    docs = client.complete_rows(DOC_TABLE, key="AsiakirjaId", max_draws=1, **by_vote)
     notes = []
-    if len(raw_docs) > PAGE_SIZE:
-        # more than one page: subject to the same unstable order, so draw once more
-        docs.add(fetch(DOC_TABLE, document_row, 2))
+    if docs.pages > 1:
+        docs.add(client.draw(DOC_TABLE, 2, key="AsiakirjaId", **by_vote)[0])
         notes.append("documents_paged")
     if mp.foreign or docs.foreign:
         notes.append(f"foreign_rows {len(mp.foreign) + len(docs.foreign)}")
     if mp.conflicts or docs.conflicts:
         notes.append(f"conflicting_row {len(mp.conflicts) + len(docs.conflicts)}")
-    mp_rows, doc_rows = list(mp.rows.values()), list(docs.rows.values())
+    mp_rows = [mp_vote_row(r) for r in mp.rows.values()]
+    doc_rows = [document_row(r) for r in docs.rows.values()]
     match, check = check_counts(vote, mp_rows, doc_rows)
     load = {"vote_id": vote_id, "mp_rows": len(mp_rows), "document_rows": len(doc_rows),
-            "fetch_attempts": attempts, "counts_match": int(match),
+            "fetch_attempts": mp.draws, "counts_match": int(match),
             "check_note": "; ".join(check + notes) or None}
     return mp_rows, doc_rows, load
 
