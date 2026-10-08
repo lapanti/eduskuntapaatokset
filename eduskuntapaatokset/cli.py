@@ -74,7 +74,8 @@ def load_members_cmd(ctx: click.Context, db: Path, refresh: bool):
     finally:
         conn.close()
     click.echo(f"members: {stats['rows']} rows, {stats['distinct']} distinct, "
-               f"{stats['errors']} errors → {db}")
+               f"{stats['errors']} errors, {stats['draws']} draws, {stats['conflicts']} conflicts"
+               f"{'' if stats['converged'] else ', NOT converged (draw cap hit)'} → {db}")
 
 
 @load.command("votes")

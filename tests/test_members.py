@@ -152,7 +152,9 @@ def test_load_members_idempotent(tmp_path):
         with Client(cache_dir=tmp_path / "cache", delay=0,
                     transport=httpx.MockTransport(_handler)) as c:
             stats = load_members(c, conn)
-        assert stats == {"rows": 4, "distinct": 3, "errors": 1}
+        # two pages, so drawn again until two draws add nothing
+        assert stats == {"rows": 4, "distinct": 3, "errors": 1, "draws": 3, "conflicts": 0,
+                         "converged": True}
 
     def count(t):
         return conn.execute(f"SELECT count(*) FROM {t}").fetchone()[0]
@@ -179,8 +181,26 @@ def test_load_members_skips_row_without_person_id(tmp_path):
     with Client(cache_dir=tmp_path / "cache", delay=0,
                 transport=httpx.MockTransport(lambda r: httpx.Response(200, json=page))) as c:
         stats = load_members(c, conn)
-    assert stats == {"rows": 2, "distinct": 1, "errors": 1}
+    assert stats == {"rows": 2, "distinct": 1, "errors": 1, "draws": 1, "conflicts": 0,
+                     "converged": True}
     assert [r[0] for r in conn.execute("SELECT person_id FROM members")] == [1306]
+
+
+def test_load_members_merges_draws(tmp_path):
+    # draw 1 repeats Aaltonen on both pages and misses Donner; draw 2 (perPage 99) has him
+    def handler(request):
+        p = request.url.params
+        if p["page"] == "0":
+            return httpx.Response(200, json=PAGES[0])
+        rows = PAGES[1]["rowData"] if p["perPage"] == "99" else PAGES[0]["rowData"][:1]
+        return httpx.Response(200, json={**PAGES[1], "rowData": rows})
+
+    conn = connect(tmp_path / "t.db")
+    with Client(cache_dir=tmp_path / "cache", delay=0,
+                transport=httpx.MockTransport(handler)) as c:
+        stats = load_members(c, conn)
+    assert (stats["rows"], stats["distinct"], stats["draws"]) == (4, 3, 4)
+    assert sorted(r[0] for r in conn.execute("SELECT person_id FROM members")) == [102, 109, 1306]
 
 
 def test_cli_load_members_options_after_subcommand(tmp_path, monkeypatch):
@@ -190,5 +210,5 @@ def test_cli_load_members_options_after_subcommand(tmp_path, monkeypatch):
     result = CliRunner().invoke(cli.main, [
         "--cache-dir", str(tmp_path / "cache"), "load", "members", "--db", str(db), "--refresh"])
     assert result.exit_code == 0, result.output
-    assert "members: 4 rows, 3 distinct, 1 errors" in result.output
+    assert "members: 4 rows, 3 distinct, 1 errors, 3 draws, 0 conflicts → " in result.output
     assert db.exists()

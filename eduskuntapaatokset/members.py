@@ -186,16 +186,21 @@ def store_member(conn: sqlite3.Connection, m: Member, row: dict, loaded_at: str)
 
 
 def load_members(client: Client, conn: sqlite3.Connection, *, refresh: bool = False) -> dict:
-    """Page ``MemberOfParliament`` and store every MP. Returns load statistics.
+    """Draw ``MemberOfParliament`` until complete and store every MP. Returns load statistics.
 
-    ``pkStartValue`` is ignored by this table (observed 2026-10-06), so paging is by page offset;
-    ``rows`` vs ``distinct`` exposes rows that shifted between pages during the crawl.
+    ``pkStartValue`` is ignored by this table (observed 2026-10-06), so paging is by page offset,
+    and offset pages are a random selection: the table is drawn repeatedly and merged by
+    ``personId`` (``Client.complete_rows``). ``rows`` is the merged count, ``converged`` false
+    when the draw cap was hit.
     """
     loaded_at = datetime.now(UTC).isoformat(timespec="seconds")
+    drawn = client.complete_rows(TABLE, key="personId", refresh=refresh)
+    log.info("members: %d rows from %d draws (new per draw %s, stop %s, %d replayed), "
+             "%d conflicts", len(drawn.rows), drawn.draws, drawn.new_per_draw, drawn.stop,
+             drawn.replayed, len(drawn.conflicts))
     seen: set[int] = set()
-    rows = errors = 0
-    for row in client.rows(TABLE, refresh=refresh):
-        rows += 1
+    errors = 0
+    for i, row in enumerate(drawn.rows.values(), 1):
         try:
             api_id = int(row["personId"])
             m = parse_henkilo(row["XmlDataFi"])
@@ -208,11 +213,13 @@ def load_members(client: Client, conn: sqlite3.Connection, *, refresh: bool = Fa
             m.person_id = api_id
         store_member(conn, m, row, loaded_at)
         seen.add(m.person_id)
-        if rows % 100 == 0:
+        if i % 100 == 0:
             conn.commit()
     conn.commit()
-    stats = {"rows": rows, "distinct": len(seen), "errors": errors}
+    stats = {"rows": len(drawn.rows), "distinct": len(seen), "errors": errors,
+             "draws": drawn.draws, "conflicts": len(drawn.conflicts),
+             "converged": drawn.converged}
     log.info("members: %(rows)d rows, %(distinct)d distinct person_id, %(errors)d errors", stats)
-    if stats["distinct"] != rows - errors:
-        log.warning("duplicate person_id across pages: rows may have shifted during paging")
+    if not drawn.converged:
+        log.warning("members: draw cap hit before two fruitless draws; the table may be short")
     return stats
