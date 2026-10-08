@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import json
 import logging
+import sqlite3
+from datetime import datetime
 from pathlib import Path
 
 import click
@@ -13,6 +16,7 @@ from eduskuntapaatokset.db import DEFAULT_DB_PATH, connect
 from eduskuntapaatokset.members import load_members
 from eduskuntapaatokset.minutes import load_directions
 from eduskuntapaatokset.mp_votes import load_mp_votes, mp_votes_report
+from eduskuntapaatokset.person import AmbiguousName, connect_ro, person_record
 from eduskuntapaatokset.votes import FIRST_YEAR, load_votes
 
 
@@ -164,6 +168,73 @@ def echo_mp_votes_report(conn) -> None:
     click.echo(f"person_id not in members: {len(r['unknown_persons'])}")
     for pid, first, last, votes in r["unknown_persons"]:
         click.echo(f"  {pid}: {first} {last} (as given), {votes} votes")
+
+
+@main.command("person")
+@click.option("--person-id", type=int, help="members.person_id (= EdustajaHenkiloNumero).")
+@click.option("--name", help='First and last name, either order, e.g. "Anders Adlercreutz"; '
+                             "exact, ignoring case.")
+@click.option("--since", type=click.DateTime(formats=["%Y-%m-%d"]),
+              help="Only votes on or after this date (YYYY-MM-DD).")
+@click.option("--json", "as_json", is_flag=True, help="Print the whole record as JSON.")
+@click.option("--db", type=click.Path(path_type=Path), default=DEFAULT_DB_PATH, show_default=True)
+def person_cmd(person_id: int | None, name: str | None, since: datetime | None, as_json: bool,
+               db: Path):
+    """One MP's votes: totals, absence, party line, deviations. Read-only, offline.
+
+    A name or id that matches no one prints `member: null` and exits 0; a name that matches
+    several members exits 2 and lists them.
+    """
+    if (person_id is None) == (name is None):
+        raise click.UsageError("give exactly one of --person-id and --name")
+    try:
+        conn = connect_ro(db)
+    except FileNotFoundError as exc:
+        raise click.ClickException(str(exc)) from exc
+    try:
+        record = person_record(conn, person_id=person_id, name=name,
+                               since=since.date().isoformat() if since else None,
+                               db=str(db.resolve()))
+    except AmbiguousName as exc:
+        raise click.UsageError(
+            f"--name {name!r} matches {len(exc.candidates)} members; pass --person-id: "
+            + "; ".join(f"{c['person_id']} {c['first_name']} {c['last_name']} "
+                        f"(born {c['birth_year']})" for c in exc.candidates)) from exc
+    except sqlite3.Error as exc:
+        raise click.ClickException(f"{db}: {exc}") from exc
+    finally:
+        conn.close()
+    if as_json:
+        click.echo(json.dumps(record, ensure_ascii=False, indent=2))
+    else:
+        echo_person(record)
+
+
+def echo_person(r: dict) -> None:
+    def pct(x):
+        return "n/a" if x is None else f"{x:.1%}"
+
+    meta, t, p = r["_meta"], r["totals"], r["party_line"]
+    if t is None:
+        q = meta["query"]
+        click.echo(f"no member and no votes for {q['name'] or q['person_id']!r}")
+        return
+    m = r["member"]
+    who = f"{m['first_name']} {m['last_name']}" if m else "not in members"
+    click.echo(f"{who}, person_id {meta['resolved']['person_id']}")
+    click.echo(f"{t['votes']} votes {t['first_vote']} – {t['last_vote']}: Jaa {t['jaa']}, "
+               f"Ei {t['ei']}, Tyhjää {t['tyhjia']}, Poissa {t['poissa']}; "
+               f"absence {pct(r['absence_rate'])}")
+    click.echo("excluded: " + ", ".join(f"{v} {k.replace('_', ' ')}"
+                                        for k, v in r["excluded"].items()))
+    click.echo(f"party line ({p['group']}): {p['deviations']} of {p['n']} against the group "
+               f"majority ({pct(p['rate'])}); group median {pct(p['group_median_rate'])} over "
+               f"{p['group_mps']} MPs; {p['ties']} ties, {p['no_line']} no line, "
+               f"{p['no_group']} no group")
+    click.echo(f"dq: {len(r['dq'])}")
+    for d in r["dq"]:
+        click.echo(f"  {d['kind']} {d.get('vote_id', d.get('count', ''))}: "
+                   f"{d.get('check_note') or d['detail']}")
 
 
 if __name__ == "__main__":

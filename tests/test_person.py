@@ -14,10 +14,14 @@ Group r is ME and 2001–2003 (choices in that order: J Jaa, E Ei, T Tyhjää, P
 v8 is annulled and v9's rows do not add up to its totals; both would be deviations.
 """
 
+import hashlib
+import json
 from collections import Counter
 
 import pytest
+from click.testing import CliRunner
 
+from eduskuntapaatokset.cli import main
 from eduskuntapaatokset.db import connect, insert_many, upsert
 from eduskuntapaatokset.person import (
     AmbiguousName,
@@ -221,3 +225,48 @@ def test_norm_group_joins_member_groups_to_vote_codes():
     assert norm_group("kok01") == norm_group("kok") == "kok"
     assert norm_group("wr10") == "wr" and norm_group("AT") == "at"
     assert norm_group(None) is None and norm_group("") is None
+
+
+def cli(*args):
+    return CliRunner().invoke(main, ["person", *map(str, args)])
+
+
+def test_cli_json_leaves_the_database_untouched(db):
+    before = hashlib.sha256(db.read_bytes()).hexdigest()
+    result = cli("--person-id", ME, "--json", "--db", db)
+    assert result.exit_code == 0, result.output
+    r = json.loads(result.stdout)
+    assert (r["totals"]["jaa"], r["party_line"]["deviations"]) == (4, 3)
+    assert r["_meta"]["db"] == str(db.resolve())
+    assert hashlib.sha256(db.read_bytes()).hexdigest() == before
+
+
+def test_cli_non_member_is_null_with_exit_0(db):
+    result = cli("--name", "Lauri Lavanti", "--json", "--db", db)
+    assert result.exit_code == 0, result.output
+    r = json.loads(result.stdout)
+    assert r["member"] is None and r["totals"] is None and r["deviations"] == []
+
+
+def test_cli_errors(db, tmp_path):
+    missing = tmp_path / "missing.db"
+    result = cli("--person-id", ME, "--db", missing)
+    assert result.exit_code == 1 and "no database" in result.output
+    assert not missing.exists()  # never created
+    assert cli("--db", db).exit_code == 2
+    assert cli("--person-id", ME, "--name", "Anders Adlercreutz", "--db", db).exit_code == 2
+    conn = connect(db)
+    add_member(conn, 7001, "Matti", "Virtanen")
+    add_member(conn, 7002, "Matti", "Virtanen")
+    conn.commit()
+    conn.close()
+    result = cli("--name", "Matti Virtanen", "--db", db)
+    assert result.exit_code == 2 and "7001" in result.output and "7002" in result.output
+
+
+def test_cli_text_summary(db):
+    result = cli("--person-id", ME, "--since", "2024-01-01", "--db", db)
+    assert result.exit_code == 0, result.output
+    assert "Jaa 4, Ei 1, Tyhjää 1, Poissa 1; absence 14.3%" in result.output
+    assert "2 of 3 against the group majority (66.7%)" in result.output
+    assert "counts_mismatch 9: poissa rows 0 vote 1" in result.output
