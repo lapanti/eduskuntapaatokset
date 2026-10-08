@@ -56,8 +56,8 @@ from the local cache.
 
 `SaliDBAanestys` by year and `MemberOfParliament` turned out stable: on the 2026-10-08 reload,
 draws 2 and 3 added no row to any year or to the members, so the single-pass loads before it had
-lost nothing. The instability is observed on `SaliDBAanestysEdustaja` and
-`SaliDBAanestysAsiakirja`.
+lost nothing. The instability is observed on `SaliDBAanestysEdustaja`; `SaliDBAanestysAsiakirja`
+lists over one page are drawn twice as a precaution.
 
 ### `votes`
 
