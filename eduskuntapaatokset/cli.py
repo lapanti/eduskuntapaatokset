@@ -81,18 +81,24 @@ def load_members_cmd(ctx: click.Context, db: Path, refresh: bool):
 @load_options
 @click.option("--from-year", type=int, default=FIRST_YEAR, show_default=True)
 @click.option("--to-year", type=int, default=None, help="Default: current year.")
+@click.option("--minutes-id", default=None,
+              help='Only this session, e.g. "PTK 125/2024 vp" (instead of the years).')
 @click.pass_context
 def load_votes_cmd(ctx: click.Context, db: Path, refresh: bool, from_year: int,
-                   to_year: int | None):
+                   to_year: int | None, minutes_id: str | None):
     """SaliDBAanestys → votes (one row per roll-call vote, Finnish where available)."""
     conn = connect(db)
     try:
         with Client(cache_dir=ctx.obj["cache_dir"]) as c:
-            stats = load_votes(c, conn, first_year=from_year, last_year=to_year, refresh=refresh)
+            stats = load_votes(c, conn, first_year=from_year, last_year=to_year,
+                               minutes_id=minutes_id, refresh=refresh)
     finally:
         conn.close()
+    not_converged = stats.pop("not_converged")
     click.echo("votes: " + ", ".join(f"{v} {k.replace('_', ' ')}" for k, v in stats.items())
                + f" → {db}")
+    if not_converged:
+        click.echo("not converged (draw cap hit, may be short): " + " ".join(not_converged))
 
 
 @load.command("directions")

@@ -95,18 +95,41 @@ def pick_language(rows: Iterable[dict]) -> list[dict]:
 
 
 def load_votes(client: Client, conn: sqlite3.Connection, *, first_year: int = FIRST_YEAR,
-               last_year: int | None = None, refresh: bool = False) -> dict:
+               last_year: int | None = None, minutes_id: str | None = None,
+               refresh: bool = False) -> dict:
     """Fetch every vote of session years ``first_year``..``last_year`` and upsert it.
+
+    With *minutes_id* (``"PTK 125/2024 vp"``), fetch only that session's votes instead. Each
+    year's rows are drawn until complete (``Client.complete_rows``) and merged before a language
+    is picked, so a Finnish row missed by one draw does not leave its Swedish twin in its place.
+    ``finnish_only`` counts votes whose Swedish row was never drawn: every vote should exist in
+    both languages, so a nonzero count suggests a draw is still short. ``not_converged`` lists
+    the filter values whose draws hit the cap.
 
     Only the columns above are written, so direction columns set by ``minutes.py`` survive a
     reload.
     """
     last_year = last_year or datetime.now(UTC).year
     loaded_at = datetime.now(UTC).isoformat(timespec="seconds")
-    stats = {"votes": 0, "swedish_only": 0, "annulled": 0, "title_labels": 0}
-    for year in range(first_year, last_year + 1):
-        picked = pick_language(client.rows(TABLE, column="IstuntoVPVuosi", value=str(year),
-                                           refresh=refresh))
+    filters = ([("AanestysPoytakirja", minutes_id)] if minutes_id else
+               [("IstuntoVPVuosi", str(y)) for y in range(first_year, last_year + 1)])
+    stats = {"votes": 0, "swedish_only": 0, "finnish_only": 0, "annulled": 0, "title_labels": 0,
+             "draws": 0, "conflicts": 0, "foreign": 0, "not_converged": []}
+    for column, value in filters:
+        drawn = client.complete_rows(TABLE, key="AanestysId", column=column, value=value,
+                                     refresh=refresh)
+        languages: dict[tuple, set[str]] = {}
+        for r in drawn.rows.values():
+            key = (r["IstuntoVPVuosi"], r["IstuntoNumero"], r["AanestysNumero"])
+            languages.setdefault(key, set()).add(r["KieliId"])
+        finnish_only = sum(langs == {"1"} for langs in languages.values())
+        stats["finnish_only"] += finnish_only
+        stats["draws"] += drawn.draws
+        stats["conflicts"] += len(drawn.conflicts)
+        stats["foreign"] += len(drawn.foreign)
+        if not drawn.converged:
+            stats["not_converged"].append(value)
+        picked = pick_language(drawn.rows.values())
         for r in picked:
             row = vote_row(r, loaded_at)
             # the same vote may have been stored under its other-language id on an earlier load
@@ -120,7 +143,11 @@ def load_votes(client: Client, conn: sqlite3.Connection, *, first_year: int = FI
             stats["annulled"] += row["annulled"]
             stats["title_labels"] += row["title_jaa_label"] is not None
         conn.commit()
-        log.info("votes %d: %d", year, len(picked))
-    log.info("votes: %(votes)d, %(swedish_only)d Swedish-only, %(annulled)d annulled, "
-             "%(title_labels)d with JAA/EI in the title", stats)
+        log.info("votes %s: %d votes from %d rows, %d draws (new per draw %s, stop %s, %d replayed),"
+                 " %d Finnish-only, %d conflicts, %d foreign", value, len(picked),
+                 len(drawn.rows), drawn.draws, drawn.new_per_draw, drawn.stop, drawn.replayed,
+                 finnish_only, len(drawn.conflicts), len(drawn.foreign))
+    log.info("votes: %(votes)d, %(swedish_only)d Swedish-only, %(finnish_only)d Finnish-only, "
+             "%(annulled)d annulled, %(title_labels)d with JAA/EI in the title, %(draws)d draws, "
+             "not converged: %(not_converged)s", stats)
     return stats

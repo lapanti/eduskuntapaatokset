@@ -73,8 +73,47 @@ def test_load_votes_keeps_direction_on_reload(tmp_path):
     conn = connect(tmp_path / "t.db")
     with Client(cache_dir=tmp_path / "c", delay=0, transport=httpx.MockTransport(handler)) as c:
         stats = load_votes(c, conn, first_year=2015, last_year=2016)
-        assert stats == {"votes": 2, "swedish_only": 1, "annulled": 1, "title_labels": 0}
+        assert stats == {"votes": 2, "swedish_only": 1, "finnish_only": 0, "annulled": 1,
+                         "title_labels": 0, "draws": 2, "conflicts": 0, "foreign": 0,
+                         "not_converged": []}
         conn.execute("UPDATE votes SET jaa_label = 'A' WHERE vote_id = 36091")
         load_votes(c, conn, first_year=2015, last_year=2015)
     assert conn.execute("SELECT jaa_label FROM votes WHERE vote_id = 36091").fetchone()[0] == "A"
     assert conn.execute("SELECT count(*) FROM votes").fetchone()[0] == 2
+
+
+def test_load_votes_redraws_and_a_late_finnish_row_replaces_its_swedish_twin(tmp_path):
+    # two pages, so draws can differ: FI_2015 comes back only on draw 2 (perPage 99)
+    def pages(full):
+        def handler(request):
+            p = request.url.params
+            first = FI_2015 if full and p["perPage"] == "99" else SV_2015
+            rows = [first] if p["page"] == "0" else [SV_ONLY]
+            return httpx.Response(200, json={"columnNames": COLS, "rowData": rows,
+                                             "hasMore": p["page"] == "0"})
+        return handler
+
+    conn = connect(tmp_path / "t.db")
+    with Client(cache_dir=tmp_path / "a", delay=0, transport=httpx.MockTransport(pages(False))) as c:
+        stats = load_votes(c, conn, first_year=2015, last_year=2015)
+    assert stats["swedish_only"] == 2 and stats["draws"] == 3  # two fruitless draws after the first
+    with Client(cache_dir=tmp_path / "b", delay=0, transport=httpx.MockTransport(pages(True))) as c:
+        stats = load_votes(c, conn, first_year=2015, last_year=2015)
+    assert (stats["votes"], stats["swedish_only"], stats["draws"]) == (2, 1, 4)
+    assert stats["finnish_only"] == 0 and stats["not_converged"] == []
+    assert sorted(r[0] for r in conn.execute("SELECT vote_id FROM votes")) == [36091, 40001]
+
+
+def test_load_votes_counts_finnish_only_and_filters_by_minutes(tmp_path):
+    seen = []
+
+    def handler(request):
+        seen.append((request.url.params["columnName"], request.url.params["columnValue"]))
+        return httpx.Response(200, json={"columnNames": COLS, "rowData": [FI_2026],
+                                         "hasMore": False})
+
+    conn = connect(tmp_path / "t.db")
+    with Client(cache_dir=tmp_path / "c", delay=0, transport=httpx.MockTransport(handler)) as c:
+        stats = load_votes(c, conn, minutes_id="PTK 90/2026 vp")
+    assert seen == [("AanestysPoytakirja", "PTK 90/2026 vp")]
+    assert (stats["votes"], stats["finnish_only"], stats["title_labels"]) == (1, 1, 1)
