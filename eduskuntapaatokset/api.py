@@ -51,8 +51,8 @@ class Draws:
     """Rows of one table, or one filter of it, merged by primary key over repeated draws.
 
     A row whose filter column is not *value* is the API's error, not data: it is counted in
-    ``foreign`` and not kept. A key seen again with different content is counted in ``conflicts``;
-    the first version is kept.
+    ``foreign`` and not kept. A key seen again with different content is counted in ``conflicts``
+    and the later version is kept: draw 1 may come from the local cache, later draws are fresh.
     """
 
     key: str
@@ -86,6 +86,7 @@ class Draws:
                 new += 1
             elif old != r:
                 self.conflicts.add(k)
+                self.rows[k] = r
         self.new_per_draw.append(new)
         return new
 

@@ -91,8 +91,8 @@ def test_complete_rows_counts_foreign_rows_and_conflicts(tmp_path):
     def handler(request):
         pp, page = int(request.url.params["perPage"]), int(request.url.params["page"])
         chunk = [list(r) for r in (rows[:pp] if page == 0 else rows[pp:])]
-        if pp == 99 and page == 0:
-            chunk[0][2] = "changed"  # row 1000 differs on draw 2
+        if pp <= 99 and page == 0:
+            chunk[0][2] = "changed"  # row 1000 changed at the source after draw 1
         if page == 1:
             chunk.append(["5", "2023", "other year"])  # the filter let another year through
         return httpx.Response(200, json={"columnNames": COLS, "rowData": chunk,
@@ -101,7 +101,7 @@ def test_complete_rows_counts_foreign_rows_and_conflicts(tmp_path):
     with mock_client(tmp_path, handler) as c:
         d = c.complete_rows("T", key="AanestysId", column="IstuntoVPVuosi", value="2024")
     assert d.foreign == {"5"} and "5" not in d.rows
-    assert d.conflicts == {"1000"} and d.rows["1000"]["Otsikko"] == "title 0"  # first kept
+    assert d.conflicts == {"1000"} and d.rows["1000"]["Otsikko"] == "changed"  # latest kept
     assert (len(d.rows), d.new_per_draw, d.stop) == (150, [150, 0, 0], "idle")
 
 

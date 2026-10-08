@@ -196,8 +196,8 @@ def load_members(client: Client, conn: sqlite3.Connection, *, refresh: bool = Fa
     loaded_at = datetime.now(UTC).isoformat(timespec="seconds")
     drawn = client.complete_rows(TABLE, key="personId", refresh=refresh)
     log.info("members: %d rows from %d draws (new per draw %s, stop %s, %d replayed), "
-             "%d conflicts", len(drawn.rows), drawn.draws, drawn.new_per_draw, drawn.stop,
-             drawn.replayed, len(drawn.conflicts))
+             "conflicts (latest draw kept): %s", len(drawn.rows), drawn.draws, drawn.new_per_draw,
+             drawn.stop, drawn.replayed, sorted(drawn.conflicts))
     seen: set[int] = set()
     errors = 0
     for i, row in enumerate(drawn.rows.values(), 1):
