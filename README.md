@@ -37,6 +37,7 @@ the join to `an external dataset` are not built yet.
 .venv/bin/eduskunta load directions   # session minutes, 1 request per session (~495)
 .venv/bin/eduskunta load mp-votes     # 3–12 requests per vote (budget votes), ~12 h; resumable
 .venv/bin/eduskunta report mp-votes   # offline: coverage and every per-vote check that failed
+.venv/bin/eduskunta person --person-id 1306 --json   # offline, read-only: one MP's record
 # every load: --refresh bypasses the cache, --db relocates the database
 ```
 
@@ -218,6 +219,37 @@ unknown; `tables/counts` gives import deltas, not totals. Every member's primary
 - **`person_type`** (`tyyppiKoodi`) is missing for 131 records, including person_id 109 whose XML
   has terms as an MP; do not filter on it.
 
+### `person`
+
+```bash
+.venv/bin/eduskunta person --person-id 1306 --json   # or --name "Anders Adlercreutz"; --since 2023-04-05
+```
+
+One MP's record, offline and read-only through its own `mode=ro` connection (`db.connect` writes
+the schema): `member` with terms, groups and minister posts, `totals`, `absence_rate`,
+`party_line`, `deviations[]` (labels, `evidence`, `minutes_url`, `result_url`) and `dq[]`. `_meta`
+holds the definitions and what a caller must do before claiming anything. A name or id with
+neither a member nor votes gives `member: null` and exit 0; a name that matches several members
+exits 2 and lists them.
+
+- **Counted votes** leave out annulled votes and votes whose MP rows do not add up to their totals
+  (`counts_match = 0`). `excluded` counts both; `dq` lists each mismatch with his choice.
+- **Party line:** the plurality of Jaa/Ei/Tyhjää among the present members of his group in that
+  vote, him included, i.e. the per-group tally on the result page. No other member present, or a
+  tie, gives no line; `erk` (non-attached) is no group. His group is the vote's own
+  `mp_votes.group_code`. `member_groups` codes do not map onto it for the small groups (`uv01` is
+  `uv`, `si` and `sin`; `pg60` is `erk`; `pg61` is `tv`; `kp02` is `kp` and `tl`; `at01`/`at02`
+  are `AT`, `at` and `vkk`), so they only name it.
+- **`group_median_rate`:** the same rate for every MP of his group over the votes in which he sat
+  in it, MPs with at least 100 lines.
+- **Absence is not split by ministerial period** yet; a minister's `absence_rate` includes it.
+
+Check of 2026-10-08, Anders Adlercreutz (1306): 10252 counted votes, Jaa 6950, Ei 1845, Tyhjää 38,
+Poissa 1419 (absence 13.8 %), after 15 annulled votes and the 3 vacant-seat mismatches above (Jaa
+in each). Party line r: 143 deviations in 8811 votes with a line (1.62 %), 22 ties; group median
+0.85 % over 17 MPs. A line taken without him would count 165 in 8818: every member of an evenly
+split group becomes a deviator, so the line includes him.
+
 ## Analytical honesty
 
 A "Jaa" in the eduskunta is not "in favour" either: the chair's äänestysesitys fixes what Jaa and Ei
@@ -230,7 +262,7 @@ party line; `Poissa` is absent, not opposed. Every claim carries its primary-sou
 
 ```
 eduskuntapaatokset/   package: api.py (client), db.py (schema), members.py, votes.py, minutes.py,
-                      mp_votes.py
+                      mp_votes.py, person.py (read-only per-MP record)
 config/               taxonomy maps (eduskunta groups → vaalit.fi party labels; topics)
 data/                 SQLite + raw cache (gitignored; personal data, never commit)
 docs/                 handoff and recon notes
