@@ -153,6 +153,7 @@ def store_api_vote(conn: sqlite3.Connection, a: dict, loaded_at: str) -> str:
             _store_mp_rows(conn, vote, mp_rows(a, vote_id), loaded_at,
                            note="mp_rows_from_api")
             action = "filled"
+        _flag_differences(conn, vote_id, a)
     else:
         vote_id = old["vote_id"] if old is not None else derived_vote_id(year, session, number)
         row = vote_row(a, vote_id, loaded_at)
@@ -162,6 +163,46 @@ def store_api_vote(conn: sqlite3.Connection, a: dict, loaded_at: str) -> str:
     conn.execute("DELETE FROM vote_tallies WHERE vote_id = ?", (vote_id,))
     insert_many(conn, "vote_tallies", tally_rows(a, vote_id))
     return action
+
+
+API_DIFFERS = "api_differs:"
+
+
+def api_differences(vote, stored_mp: list, a: dict) -> list[str]:
+    """Where an avoindata vote and its MP rows disagree with the API's version of the vote."""
+    new = vote_row(a, vote["vote_id"], "")
+    out = []
+    if bool(vote["annulled"]) != bool(new["annulled"]):
+        out.append(f"annulled {vote['annulled']}→{new['annulled']}")
+    for c in ("jaa", "ei", "tyhjia", "poissa", "total"):
+        if (vote[c] or 0) != (new[c] or 0):
+            out.append(f"{c} {vote[c]}→{new[c]}")
+    if stored_mp:
+        o = {r["person_id"]: r["choice"] for r in stored_mp}
+        n = {r["person_id"]: r["choice"] for r in mp_rows(a, vote["vote_id"])}
+        out += [f"person {p} {o.get(p)}→{n.get(p)}" for p in sorted(o.keys() | n.keys(), key=str)
+                if o.get(p) != n.get(p)]
+    return out
+
+
+def _flag_differences(conn: sqlite3.Connection, vote_id: int, a: dict) -> None:
+    """Append ``api_differs: …`` to the vote's ``mp_vote_loads.check_note`` (replacing an
+    earlier one), so a disputed avoindata value is marked in the database, not only in a doc.
+    The avoindata values themselves are not changed."""
+    load = conn.execute("SELECT check_note FROM mp_vote_loads WHERE vote_id = ?",
+                        (vote_id,)).fetchone()
+    if load is None:
+        return
+    vote = conn.execute("SELECT * FROM votes WHERE vote_id = ?", (vote_id,)).fetchone()
+    stored = conn.execute("SELECT person_id, choice FROM mp_votes WHERE vote_id = ?",
+                          (vote_id,)).fetchall()
+    notes = [n for n in (load["check_note"] or "").split("; ")
+             if n and not n.startswith(API_DIFFERS)]
+    diffs = api_differences(vote, stored, a)
+    if diffs:
+        notes.append(f"{API_DIFFERS} " + ", ".join(diffs))
+    conn.execute("UPDATE mp_vote_loads SET check_note = ? WHERE vote_id = ?",
+                 ("; ".join(notes) or None, vote_id))
 
 
 def _store_mp_rows(conn: sqlite3.Connection, vote, rows: list[dict], loaded_at: str,

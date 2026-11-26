@@ -232,6 +232,40 @@ def test_migrate_adds_columns_to_old_database(tmp_path):
         "avoindata", None)
 
 
+def test_kept_vote_flags_api_differences_once(tmp_path):
+    conn = connect(tmp_path / "t.db")
+    avoindata_vote(conn)
+    conn.execute("UPDATE mp_vote_loads SET check_note = 'documents_paged'")
+    changed = api_vote(mps=[mp(1, "Ei"), mp(2, "Ei"), mp(3, "Poissa")], annulled=True)
+    for _ in range(2):  # a reload replaces the flag, never stacks it
+        store_api_vote(conn, changed, "t")
+    note = conn.execute("SELECT check_note FROM mp_vote_loads").fetchone()[0]
+    assert note == ("documents_paged; api_differs: annulled 0→1, jaa 1→0, ei 1→2, "
+                    "person 1 Jaa→Ei")
+    store_api_vote(conn, api_vote(), "t")  # agrees again: flag removed
+    assert conn.execute("SELECT check_note FROM mp_vote_loads").fetchone()[0] == "documents_paged"
+
+
+def test_avoindata_load_never_replaces_api_vote(tmp_path):
+    from eduskuntapaatokset.votes import load_votes
+    conn = connect(tmp_path / "t.db")
+    store_api_vote(conn, api_vote(), "t")
+
+    class FakeClient:
+        def complete_rows(self, *a, **k):
+            from eduskuntapaatokset.api import Draws
+            d = Draws("AanestysId")
+            d.add([{"AanestysId": "56890", "KieliId": "1", "IstuntoVPVuosi": "2026",
+                    "IstuntoNumero": "94", "AanestysNumero": "5"}])
+            d.stop = "single_page"
+            return d
+
+    load_votes(FakeClient(), conn, first_year=2026, last_year=2026)
+    assert [tuple(r) for r in conn.execute("SELECT vote_id, source FROM votes")] == [
+        (2026094005, "api")]
+    assert conn.execute("SELECT count(*) FROM mp_votes").fetchone()[0] == 3
+
+
 @pytest.mark.parametrize("matter,url", [("HE 9/2015 vp", "HE+9/2015"), (None, None)])
 def test_matter_url(matter, url):
     assert matter_url(matter) == (f"https://www.eduskunta.fi/valtiopaivaasiat/{url}"

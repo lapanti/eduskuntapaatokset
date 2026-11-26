@@ -132,6 +132,11 @@ def load_votes(client: Client, conn: sqlite3.Connection, *, first_year: int = FI
         picked = pick_language(drawn.rows.values())
         for r in picked:
             row = vote_row(r, loaded_at)
+            if conn.execute("SELECT 1 FROM votes WHERE session_year = ? AND session_number = ? "
+                            "AND vote_number = ? AND source = 'api'",
+                            (row["session_year"], row["session_number"],
+                             row["vote_number"])).fetchone():
+                continue  # loaded from api.eduskunta.fi: never replaced by an avoindata row
             # the same vote may have been stored under its other-language id on an earlier load
             conn.execute("DELETE FROM votes WHERE session_year = ? AND session_number = ? "
                          "AND vote_number = ? AND vote_id != ?",
