@@ -142,6 +142,17 @@ Reconciliation of the snapshot: `docs/reconciliation-2026-11.md`. In short:
 - 5 annulled flags and 3 vacant-seat totals differ.
 - 2 avoindata votes (2026-60-3, 2026-63-17) are not in the new API.
 
+**Disputes are flagged in the database.** Every avoindata vote that disagrees with the API gets
+`api_differs: …` appended to `mp_vote_loads.check_note`. The note covers annulled, totals and
+each MP whose choice differs (e.g. `person 1334 Poissa→Jaa`); the avoindata values stay as
+stored. 10 votes are flagged: 5 annulled, 3 vacant-seat totals and the 2 MP disputes. `report
+mp-votes` lists them. `person`'s `dq` lists only votes whose counts do not add up, so it shows the
+vacant-seat ones but not the others. Check `check_note` before claiming a choice in a flagged vote.
+```sql
+SELECT v.vote_key, l.check_note FROM mp_vote_loads l JOIN votes v USING (vote_id)
+WHERE l.check_note LIKE '%api_differs%';
+```
+
 **`vote_tallies`**: the API's per-vote tallies by parliamentary group (`kind = 'group'`, the full
 group name), government vs opposition (`'government'`: "Hallitusryhmät"/"Oppositioryhmät") and
 electoral district (`'district'`). They are stored for every vote the API has, avoindata ones

@@ -90,6 +90,10 @@ Finnish row in avoindata and no MP rows here. Their MP rows (199 each) now come 
 
 ## What is stored now
 
+- The 10 disputed votes are marked in the database, not only here. Each has
+  `mp_vote_loads.check_note` with `api_differs: …`: 5 annulled flags, 3 vacant-seat totals and the
+  2 MP disputes. The avoindata values themselves are unchanged.
+
 - avoindata votes keep `vote_id` = `AanestysId` and all their columns. `vote_key` and
   `vote_tallies` are added from the API.
 - The 85 API-only votes get `vote_id = year·10⁶ + session·10³ + number` and `source = 'api'`, with
