@@ -12,11 +12,16 @@ import click
 
 from eduskuntapaatokset import __version__
 from eduskuntapaatokset.api import Client
+from eduskuntapaatokset.api_votes import load_api_votes, year_dataset
 from eduskuntapaatokset.db import DEFAULT_DB_PATH, connect
+from eduskuntapaatokset.eduskunta_api import EduskuntaApi
 from eduskuntapaatokset.members import load_members
 from eduskuntapaatokset.minutes import load_directions
 from eduskuntapaatokset.mp_votes import load_mp_votes, mp_votes_report
 from eduskuntapaatokset.person import AmbiguousName, connect_ro, person_record
+from eduskuntapaatokset.questions import load_questions, questions_report
+from eduskuntapaatokset.reconcile import reconcile
+from eduskuntapaatokset.speeches import load_speeches, speeches_report
 from eduskuntapaatokset.votes import FIRST_YEAR, load_votes
 
 
@@ -78,7 +83,88 @@ def load_members_cmd(ctx: click.Context, db: Path, refresh: bool):
                f"{'' if stats['converged'] else ', NOT converged (draw cap hit)'} → {db}")
 
 
+def year_options(f):
+    f = click.option("--to-year", type=int, default=None, help="Default: current year.")(f)
+    return click.option("--from-year", type=int, default=FIRST_YEAR, show_default=True)(f)
+
+
+def echo_stats(name: str, stats: dict, db: Path) -> None:
+    incomplete = stats.pop("incomplete", [])
+    click.echo(f"{name}: " + ", ".join(f"{v} {k.replace('_', ' ')}" for k, v in stats.items())
+               + f" → {db}")
+    if incomplete:
+        click.echo("INCOMPLETE (dataset ≠ count): " + "; ".join(incomplete))
+
+
 @load.command("votes")
+@load_options
+@year_options
+@click.pass_context
+def load_api_votes_cmd(ctx: click.Context, db: Path, refresh: bool, from_year: int,
+                       to_year: int | None):
+    """api.eduskunta.fi → votes, mp_votes, vote_tallies (avoindata rows are kept)."""
+    conn = connect(db)
+    try:
+        with EduskuntaApi(cache_dir=ctx.obj["cache_dir"]) as api:
+            stats = load_api_votes(api, conn, first_year=from_year, last_year=to_year,
+                                   refresh=refresh)
+    finally:
+        conn.close()
+    echo_stats("votes", stats, db)
+
+
+@load.command("speeches")
+@load_options
+@year_options
+@click.pass_context
+def load_speeches_cmd(ctx: click.Context, db: Path, refresh: bool, from_year: int,
+                      to_year: int | None):
+    """api.eduskunta.fi puheenvuoro → speeches (every plenary speech)."""
+    conn = connect(db)
+    try:
+        with EduskuntaApi(cache_dir=ctx.obj["cache_dir"]) as api:
+            stats = load_speeches(api, conn, first_year=from_year, last_year=to_year,
+                                  refresh=refresh)
+    finally:
+        conn.close()
+    echo_stats("speeches", stats, db)
+
+
+@load.command("group-speeches")
+@load_options
+@year_options
+@click.pass_context
+def load_group_speeches_cmd(ctx: click.Context, db: Path, refresh: bool, from_year: int,
+                            to_year: int | None):
+    """api.eduskunta.fi puheenvuoro type R → speeches (view group_speeches) only."""
+    conn = connect(db)
+    try:
+        with EduskuntaApi(cache_dir=ctx.obj["cache_dir"]) as api:
+            stats = load_speeches(api, conn, first_year=from_year, last_year=to_year,
+                                  type_code="R", refresh=refresh)
+    finally:
+        conn.close()
+    echo_stats("group speeches", stats, db)
+
+
+@load.command("questions")
+@load_options
+@year_options
+@click.pass_context
+def load_questions_cmd(ctx: click.Context, db: Path, refresh: bool, from_year: int,
+                       to_year: int | None):
+    """api.eduskunta.fi valtiopaivaasia KK → written_questions."""
+    conn = connect(db)
+    try:
+        with EduskuntaApi(cache_dir=ctx.obj["cache_dir"]) as api:
+            stats = load_questions(api, conn, first_year=from_year, last_year=to_year,
+                                   refresh=refresh)
+    finally:
+        conn.close()
+    echo_stats("questions", stats, db)
+
+
+@load.command("avoindata-votes")
 @load_options
 @click.option("--from-year", type=int, default=FIRST_YEAR, show_default=True)
 @click.option("--to-year", type=int, default=None, help="Default: current year.")
@@ -87,7 +173,7 @@ def load_members_cmd(ctx: click.Context, db: Path, refresh: bool):
 @click.pass_context
 def load_votes_cmd(ctx: click.Context, db: Path, refresh: bool, from_year: int,
                    to_year: int | None, minutes_id: str | None):
-    """SaliDBAanestys → votes (one row per roll-call vote, Finnish where available)."""
+    """Old API: SaliDBAanestys → votes. Being emptied (Nov 2026); use `load votes`."""
     conn = connect(db)
     try:
         with Client(cache_dir=ctx.obj["cache_dir"]) as c:
@@ -104,20 +190,23 @@ def load_votes_cmd(ctx: click.Context, db: Path, refresh: bool, from_year: int,
 
 @load.command("directions")
 @load_options
+@click.option("--minutes-id", "minutes_ids", multiple=True,
+              help='Only this session, e.g. "PTK 94/2026 vp". Repeatable.')
 @click.pass_context
-def load_directions_cmd(ctx: click.Context, db: Path, refresh: bool):
-    """Session minutes → what Jaa and Ei meant per vote (run after `load votes`)."""
+def load_directions_cmd(ctx: click.Context, db: Path, refresh: bool,
+                        minutes_ids: tuple[str, ...]):
+    """Session minutes (avoindata VaskiData) → what Jaa and Ei meant per vote."""
     conn = connect(db)
     try:
         with Client(cache_dir=ctx.obj["cache_dir"]) as c:
-            stats = load_directions(c, conn, refresh=refresh)
+            stats = load_directions(c, conn, refresh=refresh, minutes_ids=list(minutes_ids))
     finally:
         conn.close()
     click.echo("directions: " + ", ".join(f"{v} {k.replace('_', ' ')}"
                                           for k, v in stats.items()) + f" → {db}")
 
 
-@load.command("mp-votes")
+@load.command("avoindata-mp-votes")
 @load_options
 @click.option("--vote-id", "vote_ids", type=int, multiple=True,
               help="Load (or reload) only these votes. Repeatable.")
@@ -125,7 +214,7 @@ def load_directions_cmd(ctx: click.Context, db: Path, refresh: bool):
 @click.pass_context
 def load_mp_votes_cmd(ctx: click.Context, db: Path, refresh: bool, vote_ids: tuple[int, ...],
                       limit: int | None):
-    """SaliDBAanestysEdustaja + SaliDBAanestysAsiakirja → mp_votes, vote_documents (resumable)."""
+    """Old API: SaliDBAanestysEdustaja + …Asiakirja → mp_votes, vote_documents. Being emptied."""
     conn = connect(db)
     try:
         with Client(cache_dir=ctx.obj["cache_dir"]) as c:
@@ -156,6 +245,71 @@ def report_mp_votes_cmd(db: Path):
         echo_mp_votes_report(conn)
     finally:
         conn.close()
+
+
+@report.command("reconcile")
+@click.option("--db", type=click.Path(path_type=Path), default=DEFAULT_DB_PATH, show_default=True)
+@year_options
+@click.option("--json-out", type=click.Path(path_type=Path), default=None,
+              help="Write the full result, every listed vote included, to this file.")
+@click.pass_context
+def report_reconcile_cmd(ctx: click.Context, db: Path, from_year: int, to_year: int | None,
+                         json_out: Path | None):
+    """avoindata votes in the database vs api.eduskunta.fi (vote datasets from the cache)."""
+    conn = connect_ro(db)
+    try:
+        with EduskuntaApi(cache_dir=ctx.obj["cache_dir"]) as api:
+            votes = []
+            for y in range(from_year, (to_year or datetime.now().year) + 1):
+                votes += [r["aanestys"] for r in year_dataset(api, y).rows.values()]
+        result = reconcile(conn, votes)
+    finally:
+        conn.close()
+    if json_out:
+        json_out.write_text(json.dumps(result, ensure_ascii=False, indent=1))
+    click.echo(json.dumps({k: v for k, v in result.items() if k != "lists"},
+                          ensure_ascii=False, indent=1))
+    for k, items in result["lists"].items():
+        click.echo(f"\n{k}: {len(items)}")
+        for it in items[:15]:
+            click.echo(f"  {json.dumps(it, ensure_ascii=False)[:240]}")
+
+
+@report.command("speeches")
+@click.option("--db", type=click.Path(path_type=Path), default=DEFAULT_DB_PATH, show_default=True)
+def report_speeches_cmd(db: Path):
+    """Coverage of speeches: by type and year, speakers not in members."""
+    conn = connect_ro(db)
+    try:
+        r = speeches_report(conn)
+    finally:
+        conn.close()
+    click.echo(f"{r['speeches']} speeches, {r['group_speeches']} group speeches, "
+               f"{r['speakers']} speakers, {r['no_person']} without person_id, "
+               f"{r['no_text']} without text")
+    click.echo("by type: " + ", ".join(f"{c} {n} {k}" for c, n, k in r["by_type"]))
+    click.echo("by year (all, R): " + ", ".join(f"{y} {n} {g}" for y, n, g in r["by_year"]))
+    click.echo(f"speakers not in members: {len(r['speakers_not_in_members'])}")
+    for pid, first, last, role, n in r["speakers_not_in_members"][:30]:
+        click.echo(f"  {pid}: {first} {last} ({role or '-'}), {n} speeches")
+
+
+@report.command("questions")
+@click.option("--db", type=click.Path(path_type=Path), default=DEFAULT_DB_PATH, show_default=True)
+def report_questions_cmd(db: Path):
+    """Coverage of written questions: by year, askers not in members."""
+    conn = connect_ro(db)
+    try:
+        r = questions_report(conn)
+    finally:
+        conn.close()
+    click.echo(f"{r['questions']} questions, {r['askers']} askers, {r['no_person']} without "
+               f"person_id, {r['several_first_signers']} with several first signers, "
+               f"{r['with_other_signers']} with co-signers (count only)")
+    click.echo("by year (all, answered): " + ", ".join(f"{y} {n} {a}" for y, n, a in r["by_year"]))
+    click.echo(f"askers not in members: {len(r['askers_not_in_members'])}")
+    for pid, first, last, n in r["askers_not_in_members"][:30]:
+        click.echo(f"  {pid}: {first} {last}, {n} questions")
 
 
 def echo_mp_votes_report(conn) -> None:
