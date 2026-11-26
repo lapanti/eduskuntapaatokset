@@ -163,6 +163,32 @@ class EduskuntaApi:
         cache.write_text(json.dumps({"path": path, "data": data}, ensure_ascii=False))
         return data
 
+    def get_text(self, path: str, *, refresh: bool = False) -> str | None:
+        """GET one non-JSON object (e.g. a document's raw XML), cached. A 404 returns None."""
+        key = hashlib.sha1(path.encode()).hexdigest()[:20]
+        cache = self.cache_dir / "get" / f"{key}.txt.gz"
+        missing = cache.with_suffix("").with_suffix(".404")
+        if not refresh:
+            if cache.exists():
+                return gzip.decompress(cache.read_bytes()).decode()
+            if missing.exists():
+                return None
+        try:
+            text = self._request("GET", self.url(path)).text
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code != 404:
+                raise
+            missing.parent.mkdir(parents=True, exist_ok=True)
+            missing.write_text(path)
+            return None
+        cache.parent.mkdir(parents=True, exist_ok=True)
+        cache.write_bytes(gzip.compress(text.encode()))
+        return text
+
+    def document_xml(self, edktunnus: str, *, refresh: bool = False) -> str | None:
+        """The raw XML of one document (``asiakirjat/edktunnus/{id}/xml``; redirects to S3)."""
+        return self.get_text(f"asiakirjat/edktunnus/{edktunnus}/xml", refresh=refresh)
+
     def vote(self, vote_key: str, *, refresh: bool = False) -> dict | None:
         """One roll call by ``"<year>-<session>-<number>"``; None if the API has no such vote."""
         data = self.get_json(f"taysistunnot/aanestykset/{vote_key}", refresh=refresh)
