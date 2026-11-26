@@ -70,7 +70,10 @@ CREATE TABLE IF NOT EXISTS member_minister_posts (
 CREATE INDEX IF NOT EXISTS member_minister_posts_person ON member_minister_posts(person_id);
 
 CREATE TABLE IF NOT EXISTS votes (
-    vote_id INTEGER PRIMARY KEY,        -- SaliDBAanestys.AanestysId of the row kept
+    vote_id INTEGER PRIMARY KEY,        -- avoindata: SaliDBAanestys.AanestysId of the row kept;
+                                        -- api.eduskunta.fi only: derived, year*10^6+session*10^3+n
+    vote_key TEXT,                      -- api.eduskunta.fi id "<year>-<session>-<number>"
+    source TEXT NOT NULL DEFAULT 'avoindata',  -- avoindata | api: where the row's columns came from
     language TEXT NOT NULL,             -- fi, or sv when the vote has no Finnish row
     session_year INTEGER NOT NULL,      -- IstuntoVPVuosi (valtiopäivät year)
     session_number INTEGER NOT NULL,
@@ -103,7 +106,8 @@ CREATE TABLE IF NOT EXISTS votes (
 -- per-MP choices; no UNIQUE (vote_id, person_id) and no FK to members: a source duplicate or an
 -- unknown person is stored and reported (mp_vote_loads.check_note), never rejected
 CREATE TABLE IF NOT EXISTS mp_votes (
-    row_id INTEGER PRIMARY KEY,         -- SaliDBAanestysEdustaja.EdustajaId
+    row_id INTEGER PRIMARY KEY,         -- avoindata: SaliDBAanestysEdustaja.EdustajaId; api: local
+                                        -- (the new API has no row id: identity is vote + person)
     vote_id INTEGER NOT NULL REFERENCES votes(vote_id) ON DELETE CASCADE,
     person_id INTEGER,                  -- EdustajaHenkiloNumero; NULL only if the source is empty
     group_code TEXT,                    -- EdustajaRyhmaLyhenne, raw (sd, kok, r …)
@@ -114,7 +118,7 @@ CREATE TABLE IF NOT EXISTS mp_votes (
 CREATE INDEX IF NOT EXISTS mp_votes_vote ON mp_votes(vote_id);
 CREATE INDEX IF NOT EXISTS mp_votes_person ON mp_votes(person_id);
 CREATE TABLE IF NOT EXISTS vote_documents (
-    row_id INTEGER PRIMARY KEY,         -- SaliDBAanestysAsiakirja.AsiakirjaId
+    row_id INTEGER PRIMARY KEY,         -- avoindata: SaliDBAanestysAsiakirja.AsiakirjaId; api: local
     vote_id INTEGER NOT NULL REFERENCES votes(vote_id) ON DELETE CASCADE,
     document TEXT NOT NULL,             -- Asiakirja, e.g. "VaVM 1/2015"
     document_url TEXT
@@ -129,9 +133,101 @@ CREATE TABLE IF NOT EXISTS mp_vote_loads (
     fetch_attempts INTEGER NOT NULL,    -- MP-row fetches merged; offset pages return random subsets
     counts_match INTEGER NOT NULL,      -- Jaa/Ei/Tyhjää/Poissa counts equal votes.jaa/ei/tyhjia/poissa
     check_note TEXT,                    -- every deviation found, or NULL
+    source TEXT NOT NULL DEFAULT 'avoindata',  -- avoindata | api: where the MP rows came from
+    loaded_at TEXT NOT NULL
+);
+
+-- per-vote tallies by parliamentary group, government/opposition and electoral district, as the
+-- API gives them (api.eduskunta.fi Aanestys.*Jakaumat); stored for every vote the API has
+CREATE TABLE IF NOT EXISTS vote_tallies (
+    vote_id INTEGER NOT NULL REFERENCES votes(vote_id) ON DELETE CASCADE,
+    kind TEXT NOT NULL,                 -- group | government | district
+    position INTEGER NOT NULL,          -- order in the source list
+    name TEXT NOT NULL,                 -- nimi.fi, e.g. "Vihreä eduskuntaryhmä", "Hallitusryhmät";
+                                        -- not unique: 164 votes of 2018–19 list "Sininen
+                                        -- eduskuntaryhmä" twice with different tallies
+    jaa INTEGER, ei INTEGER, tyhjia INTEGER, poissa INTEGER, total INTEGER,
+    PRIMARY KEY (vote_id, kind, position)
+);
+
+-- plenary speeches (täysistuntopuheenvuorot), api.eduskunta.fi category puheenvuoro
+CREATE TABLE IF NOT EXISTS speeches (
+    speech_id TEXT PRIMARY KEY,         -- e.g. "PUH 114/2026/11/1/11"
+    minutes_id TEXT,                    -- tunnus.fi, "PTK 114/2026 vp"
+    session_year INTEGER,               -- valtiopaivavuosi
+    session_number INTEGER,             -- taysistuntonumero
+    item_number TEXT,                   -- poytakirjanasiankohta.fi.kohtanumero
+    item_title TEXT,
+    matter TEXT,                        -- asia.fi.eduskuntatunnus, e.g. "VK 7/2026 vp"
+    matter_title TEXT,
+    type_code TEXT,                     -- puheenvuorotyyppikoodi: E T V N R (R = ryhmäpuheenvuoro)
+    type_name TEXT,
+    person_id INTEGER,                  -- puhuja.henkilonro (= members.person_id); NULL if none
+    first_name TEXT,                    -- as given, for auditing only
+    last_name TEXT,
+    speaker_role TEXT,                  -- puhuja.asema, e.g. a minister's title; NULL for MPs
+    speaker_group TEXT,                 -- puhuja.lisatieto as given, e.g. "vihr", "kd"
+    group_ref TEXT,                     -- puhuja.eduskuntaryhma_tunnus, e.g. "VIHR01~VIHREÄ ..."
+    started_at TEXT,                    -- aloitushetki, ISO with offset as given (UTC)
+    ended_at TEXT,
+    session_date TEXT,                  -- local (Europe/Helsinki) date of started_at
+    status TEXT,                        -- tila, e.g. Käsitelty, Tarkistettu
+    text TEXT,                          -- puheenvuoro: plain text, interjections in [brackets]
+    minutes_url TEXT,
+    source_url TEXT NOT NULL,
+    loaded_at TEXT NOT NULL
+);
+CREATE VIEW IF NOT EXISTS group_speeches AS SELECT * FROM speeches WHERE type_code = 'R';
+
+-- written questions (kirjalliset kysymykset), api.eduskunta.fi valtiopaivaasia with code KK
+CREATE TABLE IF NOT EXISTS written_questions (
+    question_id TEXT PRIMARY KEY,       -- eduskuntatunnus, "KK 509/2026 vp"
+    year INTEGER NOT NULL,              -- valtiopaivavuosi
+    number INTEGER,                     -- jarjestysnumero
+    title TEXT,                         -- nimeke.fi
+    submitted_date TEXT,                -- laadintapvm
+    ended_date TEXT,                    -- paattymispvm
+    status TEXT,                        -- tila, e.g. Vireillä, Käsitelty
+    latest_stage TEXT,                  -- viimeisinKasittelyvaihe
+    electoral_term TEXT,                -- vaalikausitunnus
+    person_id INTEGER,                  -- ensimmainenAllekirjoittaja henkilonro: the first signer
+    first_name TEXT,                    -- as given, for auditing only
+    last_name TEXT,
+    group_code TEXT,                    -- the first signer's eduskuntaryhma as given
+    first_signers INTEGER NOT NULL,     -- entries in ensimmainenAllekirjoittaja (normally 1)
+    other_signers INTEGER,              -- muidenAllekirjoittajienLkm; identities not in the source
+    answer_id TEXT,                     -- the KKV among kasittelynAsiakirjat, if answered
+    answer_date TEXT,
+    answered_by INTEGER,                -- henkilonro of the "Vastannut ministeri"
+    answered_by_title TEXT,             -- the minister's asema, e.g. "maa- ja metsätalousministeri"
+    matter_url TEXT,
+    source_url TEXT NOT NULL,
     loaded_at TEXT NOT NULL
 );
 """
+
+# columns added after the first release, so connect() can upgrade an existing database
+MIGRATIONS = {
+    "votes": {"vote_key": "TEXT", "source": "TEXT NOT NULL DEFAULT 'avoindata'"},
+    "mp_vote_loads": {"source": "TEXT NOT NULL DEFAULT 'avoindata'"},
+}
+
+INDEXES = """
+CREATE UNIQUE INDEX IF NOT EXISTS votes_vote_key ON votes(vote_key);
+CREATE INDEX IF NOT EXISTS speeches_person ON speeches(person_id);
+CREATE INDEX IF NOT EXISTS speeches_minutes ON speeches(minutes_id);
+CREATE INDEX IF NOT EXISTS speeches_matter ON speeches(matter);
+CREATE INDEX IF NOT EXISTS written_questions_person ON written_questions(person_id);
+"""
+
+
+def migrate(conn: sqlite3.Connection) -> None:
+    for table, cols in MIGRATIONS.items():
+        have = {r[1] for r in conn.execute(f"PRAGMA table_info({table})")}
+        for col, ddl in cols.items():
+            if col not in have:
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {ddl}")
+    conn.commit()
 
 
 def connect(db_path: Path = DEFAULT_DB_PATH) -> sqlite3.Connection:
@@ -143,6 +239,8 @@ def connect(db_path: Path = DEFAULT_DB_PATH) -> sqlite3.Connection:
     conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("PRAGMA foreign_keys=ON")
     conn.executescript(SCHEMA)
+    migrate(conn)
+    conn.executescript(INDEXES)
     return conn
 
 
