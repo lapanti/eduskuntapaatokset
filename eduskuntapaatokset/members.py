@@ -220,6 +220,7 @@ def load_members(api: EduskuntaApi, conn: sqlite3.Connection, *, refresh: bool =
         log.error("members: dataset has %d rows (%d duplicates), count says %d; nothing stored",
                   len(ds.rows), ds.duplicates, ds.expected)
         return stats
+    seen: set[int] = set()
     for i, (rid, r) in enumerate(ds.rows.items(), 1):
         try:
             m = parse_kansanedustaja(r["kansanedustaja"])
@@ -229,6 +230,11 @@ def load_members(api: EduskuntaApi, conn: sqlite3.Connection, *, refresh: bool =
             continue
         if str(m.person_id) != str(rid):
             log.warning("result id %s: henkilonro is %s; using henkilonro", rid, m.person_id)
+        if m.person_id in seen:
+            stats["errors"] += 1
+            log.warning("henkilonro %s: second result (id %s) skipped", m.person_id, rid)
+            continue
+        seen.add(m.person_id)
         store_member(conn, m, loaded_at)
         stats["stored"] += 1
         if i % 200 == 0:

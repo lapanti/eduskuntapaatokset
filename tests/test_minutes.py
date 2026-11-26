@@ -235,3 +235,43 @@ def test_load_directions_leaves_a_session_alone_when_a_document_has_no_text(tmp_
         stats = load_directions(api, conn)
     assert (stats["incomplete"], stats["votes"]) == (1, 0)
     assert conn.execute("SELECT jaa_label FROM votes").fetchone()[0] == "kept"
+
+
+def _vote(conn, vid, mid, label):
+    upsert(conn, "votes", {"vote_id": vid, "minutes_id": mid, "language": "fi",
+                           "session_year": 2025, "session_number": 1, "vote_number": vid,
+                           "jaa": 95, "ei": 43, "tyhjia": 0, "poissa": 61, "jaa_label": label,
+                           "source_url": "x", "loaded_at": "x"}, "vote_id")
+
+
+def test_load_directions_keeps_labels_when_the_session_has_no_document(tmp_path):
+    conn = connect(tmp_path / "t.db")
+    _vote(conn, 1, "PTK 30/2025 vp", "kept")  # labelled before, no document now
+    _vote(conn, 2, "PTK 30/2025 vp", None)
+    conn.commit()
+    with fake_api(tmp_path, {}) as api:
+        stats = load_directions(api, conn)
+    assert (stats["votes"], stats["votes_without_minutes"]) == (1, 1)
+    rows = conn.execute("SELECT vote_id, jaa_label, direction_note FROM votes ORDER BY 1")
+    assert [tuple(r) for r in rows] == [(1, "kept", None), (2, None, "minutes_missing")]
+
+
+def test_load_directions_survives_an_http_error_and_submits_a_failed_year_once(tmp_path):
+    conn = connect(tmp_path / "t.db")
+    for vid, mid in ((1, "PTK 31/2025 vp"), (2, "PTK 32/2025 vp")):
+        _vote(conn, vid, mid, "kept")
+    conn.commit()
+    jobs = []
+
+    def handler(request):
+        if request.url.path.endswith("/search/count"):
+            return httpx.Response(200, json={"count": 1})
+        jobs.append(request.url.path)
+        return httpx.Response(403, json={"message": "forbidden"})
+
+    with EduskuntaApi(cache_dir=tmp_path / "cache", get_delay=0, post_delay=0, poll_interval=0,
+                      transport=httpx.MockTransport(handler)) as api:
+        stats = load_directions(api, conn)
+    assert (stats["sessions"], stats["incomplete"]) == (2, 2)
+    assert len(jobs) == 1  # the year's job is not resubmitted for the second session
+    assert [r[0] for r in conn.execute("SELECT jaa_label FROM votes")] == ["kept", "kept"]

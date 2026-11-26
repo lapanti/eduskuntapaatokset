@@ -178,9 +178,11 @@ class EduskuntaApi:
         except httpx.HTTPStatusError as exc:
             if exc.response.status_code != 404:
                 raise
+            cache.unlink(missing_ok=True)  # a refresh that finds nothing must not leave the old
             missing.parent.mkdir(parents=True, exist_ok=True)
             missing.write_text(path)
             return None
+        missing.unlink(missing_ok=True)
         cache.parent.mkdir(parents=True, exist_ok=True)
         cache.write_bytes(gzip.compress(text.encode()))
         return text

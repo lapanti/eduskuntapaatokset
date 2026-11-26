@@ -26,6 +26,8 @@ import sqlite3
 from collections.abc import Iterator
 from dataclasses import dataclass
 
+import httpx
+
 from eduskuntapaatokset.eduskunta_api import DatasetError, EduskuntaApi, all_of, exact
 
 log = logging.getLogger(__name__)
@@ -178,9 +180,15 @@ class MinutesSource:
 
     def _year(self, year: int) -> dict[str, list[dict]] | None:
         if year not in self._years:
-            ds = self.api.dataset(CATEGORY, all_of(exact("valtiopaivavuosi", str(year)),
-                                                   exact("asiakirjatyyppikoodi", "PTK")),
-                                  sort=SORT, refresh=self.refresh)
+            try:
+                ds = self.api.dataset(CATEGORY, all_of(exact("valtiopaivavuosi", str(year)),
+                                                       exact("asiakirjatyyppikoodi", "PTK")),
+                                      sort=SORT, refresh=self.refresh)
+            except (DatasetError, httpx.HTTPError) as e:
+                # remembered, so a failed or stuck job is not resubmitted for every session
+                log.error("minutes %d: dataset failed (%s); year skipped", year, e)
+                self._years[year] = None
+                return None
             if not ds.complete:
                 log.error("minutes %d: dataset has %d rows (%d duplicates), count says %d; "
                           "year skipped", year, len(ds.rows), ds.duplicates, ds.expected)
@@ -242,15 +250,22 @@ def directions(source: MinutesSource, conn: sqlite3.Connection,
     for minutes_id in sessions:
         try:
             text = source.text(minutes_id)
-        except DatasetError as e:
+        except (DatasetError, httpx.HTTPError) as e:
+            # one unreachable session must not stop the run or clear its stored labels
             log.error("%s: %s", minutes_id, e)
             yield minutes_id, None
             continue
         parsed = parse_minutes(text) if text else {}
-        yield minutes_id, {
-            vote["vote_id"]: direction_for(vote, parsed.get(vote["vote_number"]),
-                                           found=text is not None)
-            for vote in conn.execute("SELECT * FROM votes WHERE minutes_id = ?", (minutes_id,))}
+        out = {}
+        for vote in conn.execute("SELECT * FROM votes WHERE minutes_id = ?", (minutes_id,)):
+            if text is None and vote["jaa_label"] is not None:
+                # no minutes now, labelled from minutes before: keep the stored direction
+                log.warning("%s: no minutes document; vote %s keeps its stored labels",
+                            minutes_id, vote["vote_id"])
+                continue
+            out[vote["vote_id"]] = direction_for(vote, parsed.get(vote["vote_number"]),
+                                                 found=text is not None)
+        yield minutes_id, out
 
 
 def load_directions(api: EduskuntaApi, conn: sqlite3.Connection, *, refresh: bool = False,

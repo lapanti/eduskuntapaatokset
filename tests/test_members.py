@@ -176,6 +176,34 @@ def test_load_members_stores_nothing_when_short(tmp_path):
     assert conn.execute("SELECT count(*) FROM members").fetchone()[0] == 0
 
 
+def test_reload_keeps_stored_year_only_minister_dates(tmp_path):
+    conn = connect(tmp_path / "t.db")
+    widened = {**AALTONEN, "valtioneuvostonJasenyydet": {"fi": [
+        {"alkupvm": "1983-01-01", "loppupvm": "1987-12-31", "hallitus": "SORSA IV",
+         "nimi": "työvoimaministeri"},
+        {"alkupvm": "1991-01-01", "loppupvm": "1991-12-31", "hallitus": "AHO",
+         "nimi": "x-ministeri"}]}}  # no stored row: kept as given
+    upsert(conn, "members", {"person_id": 102, "last_name": "Aaltonen", "source_url": "x",
+                             "loaded_at": "x"}, "person_id")
+    conn.execute("INSERT INTO member_minister_posts VALUES (102, 'työvoimaministeri', "
+                 "'Sorsa IV', '1983', '1987')")
+    conn.commit()
+    with api(tmp_path, [result(widened)]) as a:
+        load_members(a, conn)
+    rows = conn.execute("SELECT title, start_date, end_date FROM member_minister_posts "
+                        "ORDER BY title").fetchall()
+    assert [tuple(r) for r in rows] == [("työvoimaministeri", "1983", "1987"),
+                                        ("x-ministeri", "1991-01-01", "1991-12-31")]
+
+
+def test_load_members_skips_a_second_result_for_the_same_person(tmp_path):
+    conn = connect(tmp_path / "t.db")
+    twin = {**result(ADLERCREUTZ), "id": "1306-b"}
+    with api(tmp_path, [result(ADLERCREUTZ), twin]) as a:
+        stats = load_members(a, conn)
+    assert (stats["stored"], stats["errors"]) == (1, 1)
+
+
 def test_load_members_skips_unusable_result(tmp_path):
     conn = connect(tmp_path / "t.db")
     bad = {"id": "999", "type": "Kansanedustaja", "kansanedustaja": {"sukunimi": "X"}}
