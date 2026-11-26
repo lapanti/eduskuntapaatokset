@@ -1,9 +1,18 @@
 """Sentences are verbatim from real minutes (PTK 28/2015, 36/2020, 19/2023, 24/2025 vp)."""
 
+import json
+
+import httpx
+
+from eduskuntapaatokset.db import connect, upsert
+from eduskuntapaatokset.eduskunta_api import EduskuntaApi
 from eduskuntapaatokset.minutes import (
+    MinutesSource,
     MinutesVote,
     direction_for,
+    load_directions,
     parse_minutes,
+    session_year,
     title_agrees,
     xml_to_text,
 )
@@ -112,3 +121,103 @@ def test_title_agrees():
     assert title_agrees("Mietintö", "Hilkka Kempin ehdotus (vl)", "Mietintö",
                         "Hilkka Kempin ehdotus") is True
     assert title_agrees("x", "y", "Mietintö", "Kempin ehdotus") is None
+
+
+def test_xml_to_text_decodes_entities():
+    # raw XML from asiakirjat/edktunnus/{id}/xml (PTK 70/2015 vp)
+    assert xml_to_text("<p>Mietintö &quot;jaa&quot;, B &quot;ei&quot;.</p>") == \
+        'Mietintö "jaa", B "ei".'
+
+
+# -- MinutesSource / load_directions against a fake api.eduskunta.fi ----------------------------
+
+LINE = ("Mietintö ”jaa”, Ilmari Nurmisen ehdotus ”ei”. Äänestyksen tulos: jaa 95, ei 43; "
+        "poissa 61 (äänestys 8).")
+
+
+def doc(edk, ident, typ, text, lang="fi"):
+    return {"id": edk, "type": "Asiakirja", "asiakirja": {
+        "edktunnus": edk, "eduskuntatunnus": ident, "asiakirjatyyppikoodi": typ,
+        "kielikoodi": lang, "fullText": text}}
+
+
+def fake_api(tmp_path, by_query, xml=None, short=()):
+    """by_query: {(year, type) or eduskuntatunnus: [results]}; xml: {edktunnus: raw XML};
+    *short*: years whose /search/count is one more than the dataset."""
+    jobs = {}
+
+    def terms(body):
+        e = body.get("expression") or {}
+        return {t["property"]: t["stringValue"] for t in e.get("and", [e])}
+
+    def results_for(body):
+        t = terms(body)
+        if "eduskuntatunnus" in t:
+            return by_query.get(t["eduskuntatunnus"], [])
+        return by_query.get((t["valtiopaivavuosi"], t["asiakirjatyyppikoodi"]), [])
+
+    def handler(request):
+        path = request.url.path
+        if path.endswith("/search/count"):
+            body = json.loads(request.content)
+            extra = terms(body).get("valtiopaivavuosi") in short
+            return httpx.Response(200, json={"count": len(results_for(body)) + extra})
+        if path.endswith("/search/dataset"):
+            jid = f"j{len(jobs)}"
+            jobs[jid] = results_for(json.loads(request.content))
+            return httpx.Response(202, json={"jobId": jid})
+        if "/search/dataset/status/" in path:
+            jid = path.rsplit("/", 1)[1]
+            return httpx.Response(200, json={"status": "COMPLETED",
+                                             "resultUrl": f"https://s3.example/{jid}"})
+        if request.url.host == "s3.example":
+            rows = jobs[path.strip("/")]
+            return httpx.Response(200, content="\n".join(json.dumps(r) for r in rows).encode())
+        if path.endswith("/xml") and xml and path.split("/")[-2] in xml:
+            return httpx.Response(200, text=xml[path.split("/")[-2]])
+        return httpx.Response(404, json={"message": "not found"})
+
+    return EduskuntaApi(cache_dir=tmp_path / "cache", get_delay=0, post_delay=0, poll_interval=0,
+                        transport=httpx.MockTransport(handler))
+
+
+def test_session_year():
+    assert session_year("PTK 94/2026 vp") == 2026
+    assert session_year("PR 73/2023 rd") is None
+
+
+def test_source_uses_the_year_ptk_and_falls_back_to_session_documents_and_xml(tmp_path):
+    by_query = {
+        ("2025", "PTK"): [doc("E1", "PTK 24/2025 vp", "PTK", "Pöytäkirja. " + LINE),
+                          doc("E2", "PTK 24/2025 vp", "PTK", "Protokoll", lang="sv"),
+                          doc("E3", "PTK 25/2025 vp", "PTK", "")],  # empty in the index
+        "PTK 26/2025 vp": [doc("E4", "PTK 26/2025 vp", "PTKAK", "")],
+    }
+    xml = {"E3": "<p>" + LINE.replace("”", "&quot;") + "</p>", "E4": "<p>" + LINE + "</p>"}
+    with fake_api(tmp_path, by_query, xml) as api:
+        src = MinutesSource(api)
+        assert parse_minutes(src.text("PTK 24/2025 vp"))[8].jaa_label == "Mietintö"
+        assert parse_minutes(src.text("PTK 25/2025 vp"))[8].ei_label == "Ilmari Nurmisen ehdotus"
+        assert parse_minutes(src.text("PTK 26/2025 vp"))[8].jaa == 95
+        assert src.text("PTK 27/2025 vp") is None  # no document at all
+        assert src.text("PR 1/2025 rd") is None
+    assert src.fallbacks == ["PTK 26/2025 vp", "PTK 27/2025 vp"]
+    assert src.xml_documents == ["E3", "E4"]
+
+
+def test_load_directions_sets_labels_and_leaves_incomplete_years_alone(tmp_path):
+    conn = connect(tmp_path / "t.db")
+    for vid, mid, year in ((1, "PTK 24/2025 vp", 2025), (2, "PTK 3/2024 vp", 2024)):
+        upsert(conn, "votes", {"vote_id": vid, "minutes_id": mid, "language": "fi",
+                               "session_year": year, "session_number": 1, "vote_number": 8,
+                               "jaa": 95, "ei": 43, "tyhjia": 0, "poissa": 61,
+                               "jaa_label": "kept", "source_url": "x", "loaded_at": "x"},
+               "vote_id")
+    conn.commit()
+    by_query = {("2025", "PTK"): [doc("E1", "PTK 24/2025 vp", "PTK", LINE)]}
+    with fake_api(tmp_path, by_query, short={"2024"}) as api:
+        stats = load_directions(api, conn)
+    assert stats == {"sessions": 2, "incomplete": 1, "votes": 1, "labelled": 1,
+                     "votes_without_minutes": 0, "fallback_sessions": 0, "xml_documents": 0}
+    assert dict(conn.execute("SELECT vote_id, jaa_label FROM votes").fetchall()) == \
+        {1: "Mietintö", 2: "kept"}

@@ -195,11 +195,11 @@ def load_votes_cmd(ctx: click.Context, db: Path, refresh: bool, from_year: int,
 @click.pass_context
 def load_directions_cmd(ctx: click.Context, db: Path, refresh: bool,
                         minutes_ids: tuple[str, ...]):
-    """Session minutes (avoindata VaskiData) → what Jaa and Ei meant per vote."""
+    """Session minutes (api.eduskunta.fi asiakirja PTK) → what Jaa and Ei meant per vote."""
     conn = connect(db)
     try:
-        with Client(cache_dir=ctx.obj["cache_dir"]) as c:
-            stats = load_directions(c, conn, refresh=refresh, minutes_ids=list(minutes_ids))
+        with EduskuntaApi(cache_dir=ctx.obj["cache_dir"]) as api:
+            stats = load_directions(api, conn, refresh=refresh, minutes_ids=list(minutes_ids))
     finally:
         conn.close()
     click.echo("directions: " + ", ".join(f"{v} {k.replace('_', ' ')}"

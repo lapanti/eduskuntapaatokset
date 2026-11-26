@@ -1,5 +1,10 @@
 """What Jaa and Ei meant, from the session minutes (pöytäkirja, ``PTK n/yyyy vp``).
 
+The text is the ``fullText`` of the ``asiakirja`` search results of api.eduskunta.fi (see
+``MinutesSource``); until 2026-11 it was avoindata ``VaskiData.XmlData``, and the two parse to the
+same labels (README, "Directions"). ``GET /asiakirjat/eduskuntatunnus/PTK n/yyyy vp`` is not used:
+it returned 10 of the session's 20 documents on one day and none the next.
+
 The minutes state every roll call as one sentence pair::
 
     1) Pia Viitasen ehdotus 3 "jaa", Peter Östmanin ehdotus 2 "ei".
@@ -14,16 +19,21 @@ equals the vote row's own totals; otherwise ``jaa_label``/``ei_label`` stay NULL
 
 from __future__ import annotations
 
+import html
 import logging
 import re
 import sqlite3
+from collections.abc import Iterator
 from dataclasses import dataclass
 
-from eduskuntapaatokset.api import Client
+from eduskuntapaatokset.eduskunta_api import DatasetError, EduskuntaApi, all_of, exact
 
 log = logging.getLogger(__name__)
 
-TABLE = "VaskiData"
+CATEGORY = "asiakirja"
+SORT = [{"property": "edktunnus", "ascending": True}]
+LANG = "fi"
+_MINUTES_ID = re.compile(r"^PTK \d+/(?P<year>\d{4}) vp$")
 LONG_LABEL = 80  # longer labels are flagged: trust `evidence`, not the label
 
 _Q = "[\"“”„]"
@@ -57,7 +67,9 @@ class MinutesVote:
 
 
 def xml_to_text(xml: str) -> str:
-    return _WS.sub(" ", _TAG.sub(" ", xml or "")).strip()
+    """Tags dropped, entities decoded (the raw XML of api.eduskunta.fi has ``&quot;jaa&quot;``),
+    whitespace collapsed."""
+    return _WS.sub(" ", html.unescape(_TAG.sub(" ", xml or ""))).strip()
 
 
 def _label(run: str) -> str:
@@ -141,39 +153,129 @@ def direction_for(vote: sqlite3.Row | dict, mv: MinutesVote | None, *,
             "evidence": mv.evidence, "direction_note": ",".join(notes) or None}
 
 
-def load_directions(client: Client, conn: sqlite3.Connection, *, refresh: bool = False,
-                    minutes_ids: list[str] | None = None) -> dict:
-    """Fetch the minutes of every session in ``votes`` (or only *minutes_ids*) and set the
-    direction columns.
+def session_year(minutes_id: str) -> int | None:
+    m = _MINUTES_ID.match(minutes_id or "")
+    return int(m["year"]) if m else None
 
-    One VaskiData request per session (cached). Commits after each session, so an interrupted
-    run resumes from the cache.
+
+class MinutesSource:
+    """Minutes text per ``PTK n/yyyy vp`` from api.eduskunta.fi, one dataset per year.
+
+    A year's dataset is every Finnish ``PTK`` document of that ``valtiopaivavuosi``; a session
+    with none there falls back to every document filed under its ``eduskuntatunnus`` (the agenda
+    item parts ``PTKAK`` and the summary ``PTKPS``). A document whose ``fullText`` is empty in
+    the search index (all of ``PTK 73/2023 vp``, 2026-11-26) is read from its raw XML instead
+    (``asiakirjat/edktunnus/{id}/xml``). A year whose dataset is short is not used: its sessions
+    are reported as incomplete and left untouched.
     """
+
+    def __init__(self, api: EduskuntaApi, *, refresh: bool = False):
+        self.api = api
+        self.refresh = refresh
+        self._years: dict[int, dict[str, list[dict]] | None] = {}
+        self.fallbacks: list[str] = []  # sessions without a PTK document
+        self.xml_documents: list[str] = []  # edktunnus read from raw XML
+
+    def _year(self, year: int) -> dict[str, list[dict]] | None:
+        if year not in self._years:
+            ds = self.api.dataset(CATEGORY, all_of(exact("valtiopaivavuosi", str(year)),
+                                                   exact("asiakirjatyyppikoodi", "PTK")),
+                                  sort=SORT, refresh=self.refresh)
+            if not ds.complete:
+                log.error("minutes %d: dataset has %d rows (%d duplicates), count says %d; "
+                          "year skipped", year, len(ds.rows), ds.duplicates, ds.expected)
+                self._years[year] = None
+            else:
+                by_id: dict[str, list[dict]] = {}
+                for r in ds.rows.values():
+                    a = r.get("asiakirja") or {}
+                    if a.get("kielikoodi") == LANG:
+                        by_id.setdefault(a.get("eduskuntatunnus"), []).append(a)
+                self._years[year] = by_id
+        return self._years[year]
+
+    def _doc_text(self, a: dict) -> str:
+        if (a.get("fullText") or "").strip():
+            return xml_to_text(a["fullText"])
+        xml = self.api.document_xml(a["edktunnus"], refresh=self.refresh)
+        self.xml_documents.append(a["edktunnus"])
+        return xml_to_text(xml or "")
+
+    def _docs_text(self, docs: list[dict]) -> str:
+        docs = sorted(docs, key=lambda a: a.get("edktunnus") or "")
+        return " ".join(self._doc_text(a) for a in docs)
+
+    def text(self, minutes_id: str) -> str | None:
+        """The minutes as one text; None if the API has no document for the session.
+
+        Raises ``DatasetError`` when the documents cannot be fetched completely.
+        """
+        year = session_year(minutes_id)
+        if year is None:  # e.g. the Swedish "PR n/yyyy rd" ids of two votes
+            return None
+        docs = self._year(year)
+        if docs is None:
+            raise DatasetError(f"minutes {year}: incomplete dataset")
+        if minutes_id in docs:
+            return self._docs_text(docs[minutes_id])
+        ds = self.api.dataset(CATEGORY, exact("eduskuntatunnus", minutes_id), sort=SORT,
+                              refresh=self.refresh)
+        if not ds.complete:
+            raise DatasetError(f"{minutes_id}: dataset {len(ds.rows)} rows, {ds.expected} expected")
+        found = [r["asiakirja"] for r in ds.rows.values()
+                 if (r.get("asiakirja") or {}).get("kielikoodi") == LANG]
+        self.fallbacks.append(minutes_id)
+        return self._docs_text(found) if found else None
+
+
+def directions(source: MinutesSource, conn: sqlite3.Connection,
+               minutes_ids: list[str] | None = None) -> Iterator[tuple[str, dict | None]]:
+    """``(minutes_id, {vote_id: direction columns})`` per session; the dict is None when the
+    session's minutes could not be fetched completely (leave its votes untouched)."""
     sessions = [r[0] for r in conn.execute(
         "SELECT DISTINCT minutes_id FROM votes WHERE minutes_id IS NOT NULL ORDER BY minutes_id")]
     if minutes_ids:
         sessions = [s for s in sessions if s in set(minutes_ids)]
-    stats = {"sessions": len(sessions), "minutes_missing": 0, "votes": 0, "labelled": 0}
-    for i, minutes_id in enumerate(sessions, 1):
-        text = fetch_minutes_text(client, minutes_id, refresh=refresh)
+    for minutes_id in sessions:
+        try:
+            text = source.text(minutes_id)
+        except DatasetError as e:
+            log.error("%s: %s", minutes_id, e)
+            yield minutes_id, None
+            continue
         parsed = parse_minutes(text) if text else {}
-        stats["minutes_missing"] += text is None
-        for vote in conn.execute("SELECT * FROM votes WHERE minutes_id = ?", (minutes_id,)):
-            d = direction_for(vote, parsed.get(vote["vote_number"]), found=text is not None)
+        yield minutes_id, {
+            vote["vote_id"]: direction_for(vote, parsed.get(vote["vote_number"]),
+                                           found=text is not None)
+            for vote in conn.execute("SELECT * FROM votes WHERE minutes_id = ?", (minutes_id,))}
+
+
+def load_directions(api: EduskuntaApi, conn: sqlite3.Connection, *, refresh: bool = False,
+                    minutes_ids: list[str] | None = None) -> dict:
+    """Fetch the minutes of every session in ``votes`` (or only *minutes_ids*) and set the
+    direction columns. Commits after each session; datasets are cached, so a rerun is offline.
+    """
+    source = MinutesSource(api, refresh=refresh)
+    stats = {"sessions": 0, "incomplete": 0, "votes": 0, "labelled": 0,
+             "votes_without_minutes": 0}
+    for i, (minutes_id, by_vote) in enumerate(directions(source, conn, minutes_ids), 1):
+        stats["sessions"] += 1
+        if by_vote is None:
+            stats["incomplete"] += 1
+            continue
+        for vote_id, d in by_vote.items():
+            stats["votes_without_minutes"] += d["direction_note"] == "minutes_missing"
             conn.execute(f"UPDATE votes SET {', '.join(f'{k} = :{k}' for k in d)} "
-                         "WHERE vote_id = :vote_id", {**d, "vote_id": vote["vote_id"]})
+                         "WHERE vote_id = :vote_id", {**d, "vote_id": vote_id})
             stats["votes"] += 1
             stats["labelled"] += d["jaa_label"] is not None
         conn.commit()
         if i % 50 == 0:
-            log.info("minutes %d/%d", i, len(sessions))
+            log.info("minutes %d sessions", i)
+    stats["fallback_sessions"] = len(source.fallbacks)
+    stats["xml_documents"] = len(source.xml_documents)
     log.info("directions: %(labelled)d of %(votes)d votes labelled from %(sessions)d sessions "
-             "(%(minutes_missing)d without minutes)", stats)
+             "(%(votes_without_minutes)d votes without minutes, %(incomplete)d sessions incomplete, "
+             "%(fallback_sessions)d without a PTK document, %(xml_documents)d documents read as XML)",
+             stats)
     return stats
-
-
-def fetch_minutes_text(client: Client, minutes_id: str, *, refresh: bool = False) -> str | None:
-    """All VaskiData documents filed under *minutes_id*, as one text. None if there are none."""
-    docs = [r.get("XmlData") or "" for r in client.rows(TABLE, column="Eduskuntatunnus",
-                                                        value=minutes_id, refresh=refresh)]
-    return " ".join(xml_to_text(d) for d in docs) if docs else None
