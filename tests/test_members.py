@@ -1,4 +1,4 @@
-"""Fixtures are trimmed from real MemberOfParliament.XmlDataFi rows (fetched 2026-10-06)."""
+"""Fixtures are trimmed from real api.eduskunta.fi ``kansanedustaja`` results (2026-11-26)."""
 
 import functools
 
@@ -6,209 +6,178 @@ import httpx
 from click.testing import CliRunner
 
 from eduskuntapaatokset import cli
-from eduskuntapaatokset.api import Client
-from eduskuntapaatokset.db import connect
-from eduskuntapaatokset.members import load_members, parse_date, parse_henkilo
-
-HEAD = '<?xml version="1.0" standalone="no"?>'
-
-# Current MP: current district + group, two minister posts (one open-ended), a past group role
-# under TehtavatAiemmissaEduskuntaryhmissa that must NOT become a group membership.
-ADLERCREUTZ = HEAD + (
-    '<Henkilo kieliKoodi="FI" tyyppiKoodi="Kansanedustaja"><HenkiloNro>1306</HenkiloNro>'
-    "<EtunimetNimi>Anders Ernst</EtunimetNimi><SukuNimi>Adlercreutz</SukuNimi>"
-    "<LajitteluNimi>adlercreutz anders</LajitteluNimi><KutsumaNimi>Anders</KutsumaNimi>"
-    "<Ammatti>arkkitehti, yrittäjä</Ammatti><SyntymaPvm>1970</SyntymaPvm>"
-    "<SyntymaPaikka>Helsinki</SyntymaPaikka><KuolemaPvm/><SukuPuoliKoodi>Mies</SukuPuoliKoodi>"
-    "<NykyinenKotikunta>Kirkkonummi</NykyinenKotikunta><KansanedustajuusPaattynytPvm/>"
-    "<Vaalipiirit><NykyinenVaalipiiri><Nimi>Uudenmaan vaalipiiri</Nimi><AlkuPvm>22.04.2015</AlkuPvm>"
-    "<Tunnus>uus02</Tunnus></NykyinenVaalipiiri><EdellisetVaalipiirit/></Vaalipiirit>"
-    "<Edustajatoimet><Edustajatoimi><AlkuPvm>22.04.2015</AlkuPvm></Edustajatoimi></Edustajatoimet>"
-    "<Eduskuntaryhmat><NykyinenEduskuntaryhma><Nimi>Ruotsalainen eduskuntaryhmä</Nimi>"
-    "<Tunnus>r01</Tunnus><AlkuPvm>22.04.2015</AlkuPvm></NykyinenEduskuntaryhma>"
-    "<EdellisetEduskuntaryhmat/><TehtavatEduskuntaryhmassa/><TehtavatAiemmissaEduskuntaryhmissa>"
-    "<Eduskuntaryhma><Nimi>Ruotsalainen eduskuntaryhmä</Nimi><Tunnus>r01</Tunnus><ToimielinNimi/>"
-    "<ToimielinTunnus/><Tehtava><Rooli>puheenjohtaja</Rooli><AlkuPvm>07.06.2019</AlkuPvm>"
-    "<LoppuPvm>19.06.2023</LoppuPvm></Tehtava></Eduskuntaryhma></TehtavatAiemmissaEduskuntaryhmissa>"
-    "</Eduskuntaryhmat><ValtioneuvostonJasenyydet><Jasenyys><Ministeriys>Ministeri</Ministeriys>"
-    "<Nimi>eurooppa- ja omistajaohjausministeri</Nimi><Hallitus>Orpo</Hallitus>"
-    "<AlkuPvm>20.06.2023</AlkuPvm><LoppuPvm>05.07.2024</LoppuPvm></Jasenyys><Jasenyys>"
-    "<Ministeriys>Ministeri</Ministeriys><Nimi>opetusministeri</Nimi><Hallitus>Orpo</Hallitus>"
-    "<AlkuPvm>05.07.2024</AlkuPvm></Jasenyys></ValtioneuvostonJasenyydet></Henkilo>"
+from eduskuntapaatokset.db import connect, upsert
+from eduskuntapaatokset.eduskunta_api import EduskuntaApi
+from eduskuntapaatokset.members import (
+    cabinet_name,
+    code,
+    iso_date,
+    load_members,
+    parse_kansanedustaja,
 )
-
-# Historical MP: empty current shells, two terms, two past districts, one past group with two
-# Jasenyys spans, an EntNimi/Nimi shell, and an all-empty minister shell.
-AALTONEN = HEAD + (
-    '<Henkilo kieliKoodi="FI" tyyppiKoodi="Kansanedustaja"><HenkiloNro>102</HenkiloNro>'
-    "<EtunimetNimi>Markus Sakari</EtunimetNimi><SukuNimi> Aaltonen</SukuNimi>"
-    "<LajitteluNimi>aaltonen markus</LajitteluNimi><KutsumaNimi>Markus</KutsumaNimi>"
-    "<Ammatti>taloustieteiden maisteri</Ammatti><SyntymaPvm>1946</SyntymaPvm>"
-    "<SyntymaPaikka>Seinäjoki</SyntymaPaikka><KuolemaPvm/><SukuPuoliKoodi>Mies</SukuPuoliKoodi>"
-    "<NykyinenKotikunta/><KansanedustajuusPaattynytPvm>23.03.1999</KansanedustajuusPaattynytPvm>"
-    "<Vaalipiirit><NykyinenVaalipiiri><Nimi/><AlkuPvm/><Tunnus/></NykyinenVaalipiiri>"
-    "<EdellisetVaalipiirit><VaaliPiiri><Nimi>Vaasan läänin vaalipiiri</Nimi>"
-    "<AlkuPvm>27.09.1975</AlkuPvm><LoppuPvm>21.03.1991</LoppuPvm><Tunnus>vaa03</Tunnus></VaaliPiiri>"
-    "<VaaliPiiri><Nimi>Vaasan läänin vaalipiiri</Nimi><AlkuPvm>24.03.1995</AlkuPvm>"
-    "<LoppuPvm>23.03.1999</LoppuPvm><Tunnus>vaa03</Tunnus></VaaliPiiri></EdellisetVaalipiirit>"
-    "</Vaalipiirit><Edustajatoimet><Edustajatoimi><AlkuPvm>27.09.1975</AlkuPvm>"
-    "<LoppuPvm>21.03.1991</LoppuPvm></Edustajatoimi><Edustajatoimi><AlkuPvm>24.03.1995</AlkuPvm>"
-    "<LoppuPvm>23.03.1999</LoppuPvm></Edustajatoimi></Edustajatoimet>"
-    "<Eduskuntaryhmat><NykyinenEduskuntaryhma><Nimi/><EntNimi><Nimi/><AlkuPvm/><LoppuPvm/>"
-    "</EntNimi><Tunnus/><AlkuPvm/></NykyinenEduskuntaryhma><EdellisetEduskuntaryhmat>"
-    "<Eduskuntaryhma><Nimi>Sosialidemokraattinen eduskuntaryhmä</Nimi><EntNimi><Nimi/><AlkuPvm/>"
-    "<LoppuPvm/></EntNimi><Tunnus>sd01</Tunnus><Jasenyys><AlkuPvm>27.09.1975</AlkuPvm>"
-    "<LoppuPvm>21.03.1991</LoppuPvm><AikaJakso/></Jasenyys><Jasenyys><AlkuPvm>24.03.1995</AlkuPvm>"
-    "<LoppuPvm>23.03.1999</LoppuPvm><AikaJakso/></Jasenyys></Eduskuntaryhma>"
-    "</EdellisetEduskuntaryhmat><TehtavatEduskuntaryhmassa><Eduskuntaryhma><Nimi/><EntNimi><Nimi/>"
-    "<AlkuPvm/><LoppuPvm/></EntNimi><Tunnus/><ToimielinNimi/><ToimielinTunnus/><Tehtava><Rooli/>"
-    "<AlkuPvm/><LoppuPvm/><AikaJakso/></Tehtava></Eduskuntaryhma></TehtavatEduskuntaryhmassa>"
-    "</Eduskuntaryhmat><ValtioneuvostonJasenyydet><Jasenyys><Ministeriys/><Nimi/><Hallitus/>"
-    "<AlkuPvm/><LoppuPvm/></Jasenyys></ValtioneuvostonJasenyydet></Henkilo>"
-)
-
-# No tyyppiKoodi attribute, year-only death date, no Vaalipiirit/Eduskuntaryhmat at all.
-DONNER = HEAD + (
-    '<Henkilo kieliKoodi="FI"><HenkiloNro>109</HenkiloNro><EtunimetNimi>Jörn Johan</EtunimetNimi>'
-    "<SukuNimi>Donner</SukuNimi><KutsumaNimi>Jörn</KutsumaNimi><SyntymaPvm/>"
-    "<KuolemaPvm>2020</KuolemaPvm><KansanedustajuusPaattynytPvm>21.04.2015"
-    "</KansanedustajuusPaattynytPvm></Henkilo>"
-)
+from tests.test_eduskunta_api import dataset_server
 
 
-def test_parse_date():
-    assert parse_date("22.04.2015") == "2015-04-22"
-    assert parse_date("1.2.1999") == "1999-02-01"
-    assert parse_date("1970") == "1970"
-    assert parse_date("") is None
-    assert parse_date(None) is None
-    assert parse_date("1991-") == "1991-"  # kept verbatim, not dropped
+def _nimi(fi, en=None):
+    return {"fi": fi, "sv": None, "en": en}
 
 
-def test_parse_henkilo_current():
-    m = parse_henkilo(ADLERCREUTZ)
-    assert (m.person_id, m.last_name, m.first_name) == (1306, "Adlercreutz", "Anders")
-    assert m.person_type == "Kansanedustaja"
-    assert (m.birth_year, m.home_municipality, m.mp_ended_date) == (1970, "Kirkkonummi", None)
-    assert (m.current_district_code, m.current_group_code) == ("uus02", "r01")
-    assert m.terms == [{"start_date": "2015-04-22", "end_date": None}]
-    assert m.districts == [{"code": "uus02", "name": "Uudenmaan vaalipiiri",
-                            "start_date": "2015-04-22", "end_date": None, "is_current": 1}]
-    assert len(m.groups) == 1 and m.groups[0]["is_current"] == 1  # past role is not a membership
+R01 = {"nimi": _nimi("Ruotsalainen eduskuntaryhmä", "Swedish Parliamentary Group"),
+       "tunnus": "R01~RUOTSALAINEN EDUSKUNTARYHMÄ"}
+SD01 = {"nimi": _nimi("Sosialidemokraattinen eduskuntaryhmä",
+                      "Social Democratic Parliamentary Group"),
+        "tunnus": "SD01~SOSIALIDEMOKRAATTINEN EDUSKUNTARYHMÄ"}
+UUS02 = {"nimi": _nimi("Uudenmaan vaalipiiri"), "tunnus": "UUS02"}
+VAA03 = {"nimi": _nimi("Vaasan läänin vaalipiiri"), "tunnus": "VAA03"}
+NO_MINISTRY = {"fi": None, "sv": None, "en": None}
+
+# Sitting MP and minister: one open group and district, two minister posts (one open-ended).
+ADLERCREUTZ = {
+    "henkilonro": "1306", "etunimet": "Anders Erik Gunnar", "sukunimi": "Adlercreutz",
+    "kutsumanimi": "Anders", "kotikunta": "Kirkkonummi", "syntymavuosi": 1970,
+    "kuolemavuosi": None, "syntymapaikka": "Helsinki", "sukupuolikoodi": "Mies",
+    "ammatti": _nimi("arkkitehti, yrittäjä"), "kansanedustajuusPaattynytPvm": None,
+    "edustajantoimenTila": "Nykyinen",
+    "viimeisinEduskuntaryhma": {**R01, "alkupvm": "2015-04-22", "loppupvm": None},
+    "eduskuntaryhmat": [{**R01, "alkupvm": "2015-04-22", "loppupvm": None}],
+    "edustajatoimet": [{"alkupvm": "2015-04-22", "loppupvm": None}],
+    "vaalipiirit": [{**UUS02, "alkupvm": "2015-04-22", "loppupvm": None}],
+    "valtioneuvostonJasenyydet": {"fi": [
+        {"alkupvm": "2023-06-20", "loppupvm": "2024-07-05", "hallitus": "ORPO",
+         "nimi": "eurooppa- ja omistajaohjausministeri", "ministeriys": "Ministeri"},
+        {"alkupvm": "2024-07-05", "loppupvm": None, "hallitus": "ORPO",
+         "nimi": "opetusministeri", "ministeriys": "Ministeri"}]},
+    "nykyinenMinisteriys": {"fi": "Ministeri", "sv": "Minister", "en": "Minister"},
+}
+
+# Former MP: two terms, two closed spans of one group and district, no ministry.
+AALTONEN = {
+    "henkilonro": "102", "etunimet": "Markus Sakari", "sukunimi": "Aaltonen",
+    "kutsumanimi": "Markus", "kotikunta": None, "syntymavuosi": 1946, "kuolemavuosi": None,
+    "syntymapaikka": "Seinäjoki", "sukupuolikoodi": "Mies",
+    "ammatti": _nimi("taloustieteiden maisteri"), "kansanedustajuusPaattynytPvm": "1999-03-23",
+    "edustajantoimenTila": "Entinen",
+    "viimeisinEduskuntaryhma": {**SD01, "alkupvm": "1995-03-24", "loppupvm": "1999-03-23"},
+    "eduskuntaryhmat": [{**SD01, "alkupvm": "1975-09-27", "loppupvm": "1991-03-21"},
+                        {**SD01, "alkupvm": "1995-03-24", "loppupvm": "1999-03-23"}],
+    "edustajatoimet": [{"alkupvm": "1975-09-27", "loppupvm": "1991-03-21"},
+                       {"alkupvm": "1995-03-24", "loppupvm": "1999-03-23"}],
+    "vaalipiirit": [{**VAA03, "alkupvm": "1975-09-27", "loppupvm": "1991-03-21"},
+                    {**VAA03, "alkupvm": "1995-03-24", "loppupvm": "1999-03-23"}],
+    "valtioneuvostonJasenyydet": {"fi": []}, "nykyinenMinisteriys": NO_MINISTRY,
+}
+
+# Dead former MP with nothing but names and years.
+DONNER = {
+    "henkilonro": "109", "etunimet": "Jörn Johan", "sukunimi": "Donner", "kutsumanimi": "Jörn",
+    "syntymavuosi": 1933, "kuolemavuosi": 2020, "kansanedustajuusPaattynytPvm": "2015-04-21",
+    "edustajantoimenTila": "Entinen", "valtioneuvostonJasenyydet": {"fi": []},
+    "nykyinenMinisteriys": NO_MINISTRY,
+}
+
+
+def result(k):
+    return {"id": k["henkilonro"], "type": "Kansanedustaja", "kansanedustaja": k}
+
+
+def api(tmp_path, results, count=None):
+    return EduskuntaApi(cache_dir=tmp_path / "cache", get_delay=0, post_delay=0, poll_interval=0,
+                        transport=httpx.MockTransport(dataset_server(results, count=count)))
+
+
+def test_codes_dates_and_cabinets_keep_the_stored_form():
+    assert code("KOK01~KANSALLISEN KOKOOMUKSEN EDUSKUNTARYHMÄ") == "kok01"
+    assert code("VARS02") == "vars02" and code(None) is None
+    assert iso_date("2015-04-22") == "2015-04-22" and iso_date(" ") is None
+    assert cabinet_name("VANHANEN II") == "Vanhanen II"
+    assert cabinet_name("VON FIEANDT") == "von Fieandt"
+    assert cabinet_name("CASTREN K.") == "Castren K."
+    assert cabinet_name("SIPILÄ") == "Sipilä" and cabinet_name(None) is None
+
+
+def test_parse_sitting_minister():
+    m = parse_kansanedustaja(ADLERCREUTZ)
+    assert (m.person_id, m.last_name, m.first_name, m.full_first_names) == \
+        (1306, "Adlercreutz", "Anders", "Anders Erik Gunnar")
+    assert (m.profession, m.birth_year, m.death_date, m.mp_ended_date) == \
+        ("arkkitehti, yrittäjä", 1970, None, None)
+    assert (m.current_group_code, m.current_group_name) == ("r01", "Ruotsalainen eduskuntaryhmä")
+    assert (m.current_district_code, m.current_district_name) == ("uus02", "Uudenmaan vaalipiiri")
+    assert m.party == "Swedish Parliamentary Group" and m.minister == 1
     assert m.minister_posts == [
         {"title": "eurooppa- ja omistajaohjausministeri", "cabinet": "Orpo",
          "start_date": "2023-06-20", "end_date": "2024-07-05"},
         {"title": "opetusministeri", "cabinet": "Orpo", "start_date": "2024-07-05",
-         "end_date": None},
-    ]
+         "end_date": None}]
 
 
-def test_parse_henkilo_historical_skips_empty_shells():
-    m = parse_henkilo(AALTONEN)
-    assert m.last_name == "Aaltonen"  # leading space stripped
-    assert m.current_district_code is None and m.current_group_code is None
-    assert m.minister_posts == []
-    assert m.mp_ended_date == "1999-03-23"
-    assert len(m.terms) == 2
-    assert [d["code"] for d in m.districts] == ["vaa03", "vaa03"]
-    assert all(d["is_current"] == 0 for d in m.districts)
-    assert m.groups == [
-        {"code": "sd01", "name": "Sosialidemokraattinen eduskuntaryhmä",
-         "start_date": "1975-09-27", "end_date": "1991-03-21", "is_current": 0},
-        {"code": "sd01", "name": "Sosialidemokraattinen eduskuntaryhmä",
-         "start_date": "1995-03-24", "end_date": "1999-03-23", "is_current": 0},
-    ]
+def test_parse_former_mp_has_no_current_party_or_ministry():
+    m = parse_kansanedustaja(AALTONEN)
+    assert m.party is None and m.minister == 0
+    assert m.current_group_code is None and m.current_district_code is None
+    assert [g["is_current"] for g in m.groups] == [0, 0]
+    assert m.groups[0] == {"code": "sd01", "name": "Sosialidemokraattinen eduskuntaryhmä",
+                           "start_date": "1975-09-27", "end_date": "1991-03-21",
+                           "is_current": 0}
+    assert len(m.terms) == 2 and len(m.districts) == 2 and m.minister_posts == []
 
 
-def test_parse_henkilo_sparse():
-    m = parse_henkilo(DONNER)
-    assert m.person_type is None and m.birth_year is None
-    assert m.death_date == "2020"
+def test_parse_sparse():
+    m = parse_kansanedustaja(DONNER)
+    assert (m.death_date, m.profession, m.home_municipality) == ("2020", None, None)
     assert m.terms == m.districts == m.groups == m.minister_posts == []
 
 
-COLS = ["personId", "lastname", "firstname", "party", "minister", "XmlData", "XmlDataSv",
-        "XmlDataFi", "XmlDataEn"]
-PAGES = {
-    0: {"columnNames": COLS, "hasMore": True, "rowData": [
-        ["102", " Aaltonen", "Markus", "", "f", None, "", AALTONEN, ""],
-        ["1306", "Adlercreutz", "Anders", "Swedish Parliamentary Group  ", "t", None, "",
-         ADLERCREUTZ, ""],
-    ]},
-    1: {"columnNames": COLS, "hasMore": False, "rowData": [
-        ["109", "Donner", "Jörn", "", "f", None, "", DONNER, ""],
-        ["999", "Broken", "X", "", "f", None, "", "<Henkilo><oops", ""],
-    ]},
-}
-
-
-def _handler(request):
-    return httpx.Response(200, json=PAGES[int(request.url.params["page"])])
-
-
-def test_load_members_idempotent(tmp_path):
+def test_load_members_idempotent_and_keeps_unsourced_columns(tmp_path):
     conn = connect(tmp_path / "t.db")
+    # from the earlier avoindata load: not in the new API, must survive
+    upsert(conn, "members", {"person_id": 102, "last_name": "Aaltonen",
+                             "sort_name": "aaltonen markus", "person_type": "Kansanedustaja",
+                             "source_url": "x", "loaded_at": "x"}, "person_id")
+    results = [result(k) for k in (ADLERCREUTZ, AALTONEN, DONNER)]
     for _ in range(2):
-        with Client(cache_dir=tmp_path / "cache", delay=0,
-                    transport=httpx.MockTransport(_handler)) as c:
-            stats = load_members(c, conn)
-        # two pages, so drawn again until two draws add nothing
-        assert stats == {"rows": 4, "distinct": 3, "errors": 1, "draws": 3, "conflicts": 0,
-                         "converged": True}
+        with api(tmp_path, results) as a:
+            stats = load_members(a, conn)
+        assert stats == {"rows": 3, "expected": 3, "duplicates": 0, "stored": 3, "errors": 0,
+                         "complete": True}
 
     def count(t):
         return conn.execute(f"SELECT count(*) FROM {t}").fetchone()[0]
 
-    assert count("members") == 3
-    assert count("member_terms") == 3
-    assert count("member_districts") == 3
-    assert count("member_groups") == 3
-    assert count("member_minister_posts") == 2
-
-    a = conn.execute("SELECT * FROM members WHERE person_id = 1306").fetchone()
-    assert a["party"] == "Swedish Parliamentary Group" and a["minister"] == 1
-    assert a["source_url"].endswith("columnName=personId&columnValue=1306")
-    assert conn.execute("SELECT minister, party FROM members WHERE person_id = 102").fetchone()[:] \
-        == (0, None)
+    assert [count(t) for t in ("members", "member_terms", "member_districts", "member_groups",
+                               "member_minister_posts")] == [3, 3, 3, 3, 2]
+    a = conn.execute("SELECT * FROM members WHERE person_id = 102").fetchone()
+    assert (a["sort_name"], a["person_type"], a["mp_ended_date"]) == \
+        ("aaltonen markus", "Kansanedustaja", "1999-03-23")
+    assert a["source_url"] == "https://api.eduskunta.fi/api/v1/kansanedustajat/102"
+    new = conn.execute("SELECT sort_name, person_type FROM members WHERE person_id = 1306")
+    assert new.fetchone()[:] == (None, None)
 
 
-def test_load_members_skips_row_without_person_id(tmp_path):
-    page = {"columnNames": COLS, "hasMore": False, "rowData": [
-        ["", "Donner", "Jörn", "", "f", None, "", DONNER, ""],
-        ["1306", "Adlercreutz", "Anders", "", "f", None, "", ADLERCREUTZ, ""],
-    ]}
+def test_load_members_stores_nothing_when_short(tmp_path):
     conn = connect(tmp_path / "t.db")
-    with Client(cache_dir=tmp_path / "cache", delay=0,
-                transport=httpx.MockTransport(lambda r: httpx.Response(200, json=page))) as c:
-        stats = load_members(c, conn)
-    assert stats == {"rows": 2, "distinct": 1, "errors": 1, "draws": 1, "conflicts": 0,
-                     "converged": True}
+    with api(tmp_path, [result(ADLERCREUTZ)], count=2) as a:
+        stats = load_members(a, conn)
+    assert (stats["complete"], stats["stored"]) == (False, 0)
+    assert conn.execute("SELECT count(*) FROM members").fetchone()[0] == 0
+
+
+def test_load_members_skips_unusable_result(tmp_path):
+    conn = connect(tmp_path / "t.db")
+    bad = {"id": "999", "type": "Kansanedustaja", "kansanedustaja": {"sukunimi": "X"}}
+    with api(tmp_path, [bad, result(ADLERCREUTZ)]) as a:
+        stats = load_members(a, conn)
+    assert (stats["stored"], stats["errors"]) == (1, 1)
     assert [r[0] for r in conn.execute("SELECT person_id FROM members")] == [1306]
 
 
-def test_load_members_merges_draws(tmp_path):
-    # draw 1 repeats Aaltonen on both pages and misses Donner; draw 2 (perPage 99) has him
-    def handler(request):
-        p = request.url.params
-        if p["page"] == "0":
-            return httpx.Response(200, json=PAGES[0])
-        rows = PAGES[1]["rowData"] if p["perPage"] == "99" else PAGES[0]["rowData"][:1]
-        return httpx.Response(200, json={**PAGES[1], "rowData": rows})
-
-    conn = connect(tmp_path / "t.db")
-    with Client(cache_dir=tmp_path / "cache", delay=0,
-                transport=httpx.MockTransport(handler)) as c:
-        stats = load_members(c, conn)
-    assert (stats["rows"], stats["distinct"], stats["draws"]) == (4, 3, 4)
-    assert sorted(r[0] for r in conn.execute("SELECT person_id FROM members")) == [102, 109, 1306]
-
-
 def test_cli_load_members_options_after_subcommand(tmp_path, monkeypatch):
-    monkeypatch.setattr(cli, "Client", functools.partial(
-        Client, delay=0, transport=httpx.MockTransport(_handler)))
+    monkeypatch.setattr(cli, "EduskuntaApi", functools.partial(
+        EduskuntaApi, get_delay=0, post_delay=0, poll_interval=0,
+        transport=httpx.MockTransport(dataset_server([result(ADLERCREUTZ)]))))
     db = tmp_path / "x" / "cli.db"
-    result = CliRunner().invoke(cli.main, [
+    out = CliRunner().invoke(cli.main, [
         "--cache-dir", str(tmp_path / "cache"), "load", "members", "--db", str(db), "--refresh"])
-    assert result.exit_code == 0, result.output
-    assert "members: 4 rows, 3 distinct, 1 errors, 3 draws, 0 conflicts → " in result.output
+    assert out.exit_code == 0, out.output
+    assert "members: 1 stored of 1 rows (1 expected, 0 duplicates), 0 errors → " in out.output
     assert db.exists()

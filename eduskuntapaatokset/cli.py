@@ -71,16 +71,18 @@ def load_options(f):
 @load_options
 @click.pass_context
 def load_members_cmd(ctx: click.Context, db: Path, refresh: bool):
-    """MemberOfParliament → members (+ terms, districts, groups, minister posts)."""
+    """api.eduskunta.fi kansanedustaja → members (+ terms, districts, groups, minister posts)."""
     conn = connect(db)
     try:
-        with Client(cache_dir=ctx.obj["cache_dir"]) as c:
-            stats = load_members(c, conn, refresh=refresh)
+        with EduskuntaApi(cache_dir=ctx.obj["cache_dir"]) as api:
+            stats = load_members(api, conn, refresh=refresh)
     finally:
         conn.close()
-    click.echo(f"members: {stats['rows']} rows, {stats['distinct']} distinct, "
-               f"{stats['errors']} errors, {stats['draws']} draws, {stats['conflicts']} conflicts"
-               f"{'' if stats['converged'] else ', NOT converged (draw cap hit)'} → {db}")
+    click.echo(f"members: {stats['stored']} stored of {stats['rows']} rows "
+               f"({stats['expected']} expected, {stats['duplicates']} duplicates), "
+               f"{stats['errors']} errors → {db}")
+    if not stats["complete"]:
+        raise click.ClickException("INCOMPLETE (dataset ≠ count): nothing stored")
 
 
 def year_options(f):

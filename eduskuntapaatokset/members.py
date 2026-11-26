@@ -1,10 +1,19 @@
-"""MPs from ``MemberOfParliament``: parse the ``<Henkilo>`` XML into ``members`` + child tables.
+"""MPs from api.eduskunta.fi: the ``kansanedustaja`` dataset into ``members`` + child tables.
 
-The XML template is filled with empty shells (``<NykyinenVaalipiiri><Nimi/><AlkuPvm/>…``,
-``<ValtioneuvostonJasenyydet><Jasenyys><Ministeriys/>…``) for anyone without that data; such
-elements are skipped, never stored as all-NULL rows. Tag names repeat across sections
-(``Eduskuntaryhma``, ``Jasenyys``, ``Nimi``), so every lookup uses an explicit path of direct
-children — never ``iter()`` or ``.//``.
+One dataset job (sorted by ``henkilonro``), checked against ``/search/count``; a search result's
+``kansanedustaja`` object is the same as ``GET /kansanedustajat/{henkilonro}`` (checked
+2026-11-26). ``henkilonro`` is ``members.person_id`` (= ``EdustajaHenkiloNumero``).
+
+Columns the new API does not carry, kept from the earlier avoindata ``MemberOfParliament`` load
+and never overwritten with NULL: ``sort_name`` (``LajitteluNimi``) and ``person_type``
+(``Henkilo/@tyyppiKoodi``). ``death_date`` is a year in both sources (``kuolemavuosi``).
+
+Codes keep the stored form: ``KOK01~KANSALLISEN KOKOOMUKSEN EDUSKUNTARYHMÄ`` → ``kok01``,
+``VARS02`` → ``vars02`` (``person.norm_group`` joins on them). A span is current when it has no
+end date; ``party`` (English group name) is set for sitting MPs (``edustajantoimenTila`` =
+``Nykyinen``) only, as the avoindata ``party`` column was; ``minister`` is
+``nykyinenMinisteriys`` being set. Cabinet names arrive upper-case (``VANHANEN II``) and are
+stored as before (``Vanhanen II``).
 """
 
 from __future__ import annotations
@@ -12,53 +21,59 @@ from __future__ import annotations
 import logging
 import re
 import sqlite3
-import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
-from eduskuntapaatokset.api import BASE_URL, Client
-from eduskuntapaatokset.db import insert_many, upsert
+from eduskuntapaatokset.db import insert_many
+from eduskuntapaatokset.eduskunta_api import BASE_URL, EduskuntaApi
 
 log = logging.getLogger(__name__)
 
-TABLE = "MemberOfParliament"
+CATEGORY = "kansanedustaja"
+SORT = [{"property": "henkilonro", "ascending": True}]
 CHILD_TABLES = ("member_terms", "member_districts", "member_groups", "member_minister_posts")
+# not in the new API: an update keeps the stored value
+UNSOURCED = ("sort_name", "person_type")
+SITTING = "Nykyinen"
 
-_DMY = re.compile(r"^(\d{1,2})\.(\d{1,2})\.(\d{4})$")
-_YEAR = re.compile(r"^\d{4}$")
+_ISO = re.compile(r"^\d{4}(-\d{2}-\d{2})?$")
+_ROMAN = re.compile(r"^[IVX]+$")
+_PARTICLES = {"VON": "von"}
 
 
 def source_url(person_id: int) -> str:
-    return f"{BASE_URL}/tables/{TABLE}/rows?columnName=personId&columnValue={person_id}"
+    return f"{BASE_URL}/kansanedustajat/{person_id}"
 
 
-def parse_date(s: str | None) -> str | None:
-    """``dd.mm.yyyy`` → ``YYYY-MM-DD``; bare year stays ``YYYY``; empty → None.
-
-    Anything else is kept verbatim (and logged) rather than dropped.
-    """
+def iso_date(s: str | None) -> str | None:
+    """``YYYY-MM-DD`` (or ``YYYY``) as given; empty → None; anything else kept and logged."""
     s = (s or "").strip()
     if not s:
         return None
-    if m := _DMY.match(s):
-        d, mo, y = m.groups()
-        return f"{y}-{int(mo):02d}-{int(d):02d}"
-    if _YEAR.match(s):
-        return s
-    log.warning("unparsed date %r kept verbatim", s)
+    if not _ISO.match(s):
+        log.warning("unexpected date %r kept verbatim", s)
     return s
 
 
-def _text(el: ET.Element | None, path: str) -> str | None:
-    if el is None:
+def code(tunnus: str | None) -> str | None:
+    """``KOK01~KANSALLISEN KOKOOMUKSEN EDUSKUNTARYHMÄ`` → ``kok01``."""
+    c = (tunnus or "").split("~", 1)[0].strip().lower()
+    return c or None
+
+
+def cabinet_name(s: str | None) -> str | None:
+    """``VANHANEN II`` → ``Vanhanen II``, ``VON FIEANDT`` → ``von Fieandt``."""
+    words = (s or "").split()
+    if not words:
         return None
-    t = el.findtext(path)
-    t = t.strip() if t else ""
-    return t or None
+    return " ".join(w if _ROMAN.match(w) else _PARTICLES.get(w) or w.capitalize() for w in words)
 
 
-def _children(el: ET.Element | None, path: str) -> list[ET.Element]:
-    return [] if el is None else el.findall(path)
+def _fi(v) -> str | None:
+    if isinstance(v, dict):
+        v = v.get("fi")
+    v = (v or "").strip() if isinstance(v, str) else v
+    return v or None
 
 
 @dataclass
@@ -67,8 +82,6 @@ class Member:
     last_name: str
     first_name: str | None = None
     full_first_names: str | None = None
-    sort_name: str | None = None
-    person_type: str | None = None
     birth_year: int | None = None
     birth_place: str | None = None
     death_date: str | None = None
@@ -76,6 +89,8 @@ class Member:
     home_municipality: str | None = None
     profession: str | None = None
     mp_ended_date: str | None = None
+    party: str | None = None
+    minister: int = 0
     current_group_code: str | None = None
     current_group_name: str | None = None
     current_district_code: str | None = None
@@ -86,96 +101,78 @@ class Member:
     minister_posts: list[dict] = field(default_factory=list)
 
 
-def _span(el: ET.Element) -> dict:
-    return {"start_date": parse_date(_text(el, "AlkuPvm")),
-            "end_date": parse_date(_text(el, "LoppuPvm"))}
+def _span(d: dict) -> dict:
+    return {"start_date": iso_date(d.get("alkupvm")), "end_date": iso_date(d.get("loppupvm"))}
 
 
-def parse_henkilo(xml: str) -> Member:
-    root = ET.fromstring(xml)
-    birth = _text(root, "SyntymaPvm")
+def _unit(d: dict) -> dict:
+    span = _span(d)
+    return {"code": code(d.get("tunnus")), "name": _fi(d.get("nimi")), **span,
+            "is_current": int(span["end_date"] is None)}
+
+
+def parse_kansanedustaja(k: dict) -> Member:
+    death = k.get("kuolemavuosi")
     m = Member(
-        person_id=int(_text(root, "HenkiloNro")),
-        last_name=_text(root, "SukuNimi") or "",
-        first_name=_text(root, "KutsumaNimi"),
-        full_first_names=_text(root, "EtunimetNimi"),
-        sort_name=_text(root, "LajitteluNimi"),
-        person_type=(root.get("tyyppiKoodi") or "").strip() or None,
-        birth_year=int(birth[-4:]) if birth and birth[-4:].isdigit() else None,
-        birth_place=_text(root, "SyntymaPaikka"),
-        death_date=parse_date(_text(root, "KuolemaPvm")),
-        gender=_text(root, "SukuPuoliKoodi"),
-        home_municipality=_text(root, "NykyinenKotikunta"),
-        profession=_text(root, "Ammatti"),
-        mp_ended_date=parse_date(_text(root, "KansanedustajuusPaattynytPvm")),
+        person_id=int(k["henkilonro"]),
+        last_name=(k.get("sukunimi") or "").strip(),
+        first_name=_fi(k.get("kutsumanimi")),
+        full_first_names=_fi(k.get("etunimet")),
+        birth_year=k.get("syntymavuosi"),
+        birth_place=_fi(k.get("syntymapaikka")),
+        death_date=str(death) if death else None,
+        gender=_fi(k.get("sukupuolikoodi")),
+        home_municipality=_fi(k.get("kotikunta")),
+        profession=_fi(k.get("ammatti")),
+        mp_ended_date=iso_date(k.get("kansanedustajuusPaattynytPvm")),
+        minister=int(_fi(k.get("nykyinenMinisteriys")) is not None),
     )
-
-    for t in _children(root, "Edustajatoimet/Edustajatoimi"):
-        span = _span(t)
-        if span["start_date"] or span["end_date"]:
-            m.terms.append(span)
-
-    vp = root.find("Vaalipiirit")
-    cur = vp.find("NykyinenVaalipiiri") if vp is not None else None
-    if cur is not None and (_text(cur, "Tunnus") or _text(cur, "Nimi")):
-        m.current_district_code = _text(cur, "Tunnus")
-        m.current_district_name = _text(cur, "Nimi")
-        m.districts.append({"code": m.current_district_code, "name": m.current_district_name,
-                            "start_date": parse_date(_text(cur, "AlkuPvm")), "end_date": None,
-                            "is_current": 1})
-    for d in _children(vp, "EdellisetVaalipiirit/VaaliPiiri"):
-        if _text(d, "Tunnus") or _text(d, "Nimi"):
-            m.districts.append({"code": _text(d, "Tunnus"), "name": _text(d, "Nimi"),
-                                **_span(d), "is_current": 0})
-
-    er = root.find("Eduskuntaryhmat")
-    cur = er.find("NykyinenEduskuntaryhma") if er is not None else None
-    if cur is not None and (_text(cur, "Tunnus") or _text(cur, "Nimi")):
-        m.current_group_code = _text(cur, "Tunnus")
-        m.current_group_name = _text(cur, "Nimi")
-        m.groups.append({"code": m.current_group_code, "name": m.current_group_name,
-                         "start_date": parse_date(_text(cur, "AlkuPvm")), "end_date": None,
-                         "is_current": 1})
-    for g in _children(er, "EdellisetEduskuntaryhmat/Eduskuntaryhma"):
-        code, name = _text(g, "Tunnus"), _text(g, "Nimi")
-        if not (code or name):
-            continue
-        spans = [s for s in map(_span, g.findall("Jasenyys")) if s["start_date"] or s["end_date"]]
-        for s in spans or [{"start_date": None, "end_date": None}]:
-            m.groups.append({"code": code, "name": name, **s, "is_current": 0})
-
-    for j in _children(root, "ValtioneuvostonJasenyydet/Jasenyys"):
-        title = _text(j, "Nimi")
-        if title or _text(j, "AlkuPvm"):
-            m.minister_posts.append({"title": title, "cabinet": _text(j, "Hallitus"), **_span(j)})
+    m.terms = [s for s in map(_span, k.get("edustajatoimet") or [])
+               if s["start_date"] or s["end_date"]]
+    m.districts = [d for d in map(_unit, k.get("vaalipiirit") or []) if d["code"] or d["name"]]
+    m.groups = [g for g in map(_unit, k.get("eduskuntaryhmat") or []) if g["code"] or g["name"]]
+    cur_d = [d for d in m.districts if d["is_current"]]
+    cur_g = [g for g in m.groups if g["is_current"]]
+    if len(cur_d) > 1 or len(cur_g) > 1:
+        log.warning("henkilonro %s: %d open districts, %d open groups; first kept as current",
+                    m.person_id, len(cur_d), len(cur_g))
+    if cur_d:
+        m.current_district_code, m.current_district_name = cur_d[0]["code"], cur_d[0]["name"]
+    if cur_g:
+        m.current_group_code, m.current_group_name = cur_g[0]["code"], cur_g[0]["name"]
+    if k.get("edustajantoimenTila") == SITTING:
+        nimi = (k.get("viimeisinEduskuntaryhma") or {}).get("nimi") or {}
+        m.party = (nimi.get("en") or "").strip() or None
+    for j in (k.get("valtioneuvostonJasenyydet") or {}).get("fi") or []:
+        title = _fi(j.get("nimi"))
+        if title or j.get("alkupvm"):
+            m.minister_posts.append({"title": title, "cabinet": cabinet_name(j.get("hallitus")),
+                                     **_span(j)})
     return m
 
 
-def store_member(conn: sqlite3.Connection, m: Member, row: dict, loaded_at: str) -> None:
-    """Upsert one member and replace its child rows. Does not commit."""
-    upsert(conn, "members", {
-        "person_id": m.person_id,
-        "last_name": m.last_name or (row.get("lastname") or "").strip(),
-        "first_name": m.first_name or (row.get("firstname") or "").strip() or None,
-        "full_first_names": m.full_first_names,
-        "sort_name": m.sort_name,
-        "person_type": m.person_type,
-        "birth_year": m.birth_year,
-        "birth_place": m.birth_place,
-        "death_date": m.death_date,
-        "gender": m.gender,
-        "home_municipality": m.home_municipality,
-        "profession": m.profession,
-        "mp_ended_date": m.mp_ended_date,
-        "party": (row.get("party") or "").strip() or None,
-        "minister": 1 if (row.get("minister") or "").strip() == "t" else 0,
-        "current_group_code": m.current_group_code,
-        "current_group_name": m.current_group_name,
+def store_member(conn: sqlite3.Connection, m: Member, loaded_at: str) -> None:
+    """Upsert one member and replace its child rows. Does not commit.
+
+    ``UNSOURCED`` columns are inserted as NULL for a new person and left as stored otherwise.
+    """
+    row = {
+        "person_id": m.person_id, "last_name": m.last_name, "first_name": m.first_name,
+        "full_first_names": m.full_first_names, "sort_name": None, "person_type": None,
+        "birth_year": m.birth_year, "birth_place": m.birth_place, "death_date": m.death_date,
+        "gender": m.gender, "home_municipality": m.home_municipality, "profession": m.profession,
+        "mp_ended_date": m.mp_ended_date, "party": m.party, "minister": m.minister,
+        "current_group_code": m.current_group_code, "current_group_name": m.current_group_name,
         "current_district_code": m.current_district_code,
         "current_district_name": m.current_district_name,
-        "source_url": source_url(m.person_id),
-        "loaded_at": loaded_at,
-    }, "person_id")
+        "source_url": source_url(m.person_id), "loaded_at": loaded_at,
+    }
+    cols = list(row)
+    updates = ", ".join(f"{c} = excluded.{c}" for c in cols
+                        if c != "person_id" and c not in UNSOURCED)
+    conn.execute(f"INSERT INTO members ({', '.join(cols)}) "
+                 f"VALUES ({', '.join(':' + c for c in cols)}) "
+                 f"ON CONFLICT(person_id) DO UPDATE SET {updates}", row)
     for t in CHILD_TABLES:
         conn.execute(f"DELETE FROM {t} WHERE person_id = ?", (m.person_id,))
     pid = {"person_id": m.person_id}
@@ -185,41 +182,34 @@ def store_member(conn: sqlite3.Connection, m: Member, row: dict, loaded_at: str)
     insert_many(conn, "member_minister_posts", [{**pid, **r} for r in m.minister_posts])
 
 
-def load_members(client: Client, conn: sqlite3.Connection, *, refresh: bool = False) -> dict:
-    """Draw ``MemberOfParliament`` until complete and store every MP. Returns load statistics.
+def load_members(api: EduskuntaApi, conn: sqlite3.Connection, *, refresh: bool = False) -> dict:
+    """Fetch every MP and store them. Returns load statistics.
 
-    ``pkStartValue`` is ignored by this table (observed 2026-10-06), so paging is by page offset,
-    and offset pages are a random selection: the table is drawn repeatedly and merged by
-    ``personId`` (``Client.complete_rows``). ``rows`` is the merged count, ``converged`` false
-    when the draw cap was hit.
+    Stores nothing when the dataset is short, padded or has duplicate ids (``complete`` false):
+    a partial roster would silently drop people from every join.
     """
     loaded_at = datetime.now(UTC).isoformat(timespec="seconds")
-    drawn = client.complete_rows(TABLE, key="personId", refresh=refresh)
-    log.info("members: %d rows from %d draws (new per draw %s, stop %s, %d replayed), "
-             "conflicts (latest draw kept): %s", len(drawn.rows), drawn.draws, drawn.new_per_draw,
-             drawn.stop, drawn.replayed, sorted(drawn.conflicts))
-    seen: set[int] = set()
-    errors = 0
-    for i, row in enumerate(drawn.rows.values(), 1):
+    ds = api.dataset(CATEGORY, None, sort=SORT, refresh=refresh)
+    stats = {"rows": len(ds.rows), "expected": ds.expected, "duplicates": ds.duplicates,
+             "stored": 0, "errors": 0, "complete": ds.complete}
+    if not ds.complete:
+        log.error("members: dataset has %d rows (%d duplicates), count says %d; nothing stored",
+                  len(ds.rows), ds.duplicates, ds.expected)
+        return stats
+    for i, (rid, r) in enumerate(ds.rows.items(), 1):
         try:
-            api_id = int(row["personId"])
-            m = parse_henkilo(row["XmlDataFi"])
-        except (ET.ParseError, KeyError, TypeError, ValueError) as e:
-            errors += 1
-            log.warning("personId %r: unusable row (%s), skipped", row.get("personId"), e)
+            m = parse_kansanedustaja(r["kansanedustaja"])
+        except (KeyError, TypeError, ValueError) as e:
+            stats["errors"] += 1
+            log.warning("kansanedustaja %r: unusable result (%s), skipped", rid, e)
             continue
-        if m.person_id != api_id:
-            log.warning("personId %s: XML HenkiloNro is %s; using personId", api_id, m.person_id)
-            m.person_id = api_id
-        store_member(conn, m, row, loaded_at)
-        seen.add(m.person_id)
-        if i % 100 == 0:
+        if str(m.person_id) != str(rid):
+            log.warning("result id %s: henkilonro is %s; using henkilonro", rid, m.person_id)
+        store_member(conn, m, loaded_at)
+        stats["stored"] += 1
+        if i % 200 == 0:
             conn.commit()
     conn.commit()
-    stats = {"rows": len(drawn.rows), "distinct": len(seen), "errors": errors,
-             "draws": drawn.draws, "conflicts": len(drawn.conflicts),
-             "converged": drawn.converged}
-    log.info("members: %(rows)d rows, %(distinct)d distinct person_id, %(errors)d errors", stats)
-    if not drawn.converged:
-        log.warning("members: draw cap hit before two fruitless draws; the table may be short")
+    log.info("members: %(stored)d stored of %(rows)d rows (%(expected)d expected), "
+             "%(errors)d errors", stats)
     return stats
