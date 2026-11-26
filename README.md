@@ -10,6 +10,25 @@ candidate files.
 
 ## Source
 
+**Since 2026-11-26: `https://api.eduskunta.fi/api/v1`** (OpenAPI at
+`https://api.eduskunta.fi/openapi.json`). Public, no auth, JSON, 180 GET and 90 POST requests a
+minute per IP. The old API below is being emptied: on 2026-11-26 `SaliDBAanestys` had 166 rows.
+`eduskunta_api.EduskuntaApi` reads bulk data through `POST search/dataset` jobs (NDJSON via a
+signed S3 URL, no 10 000 cap). It checks each job against `POST search/count` and for duplicate
+ids, and filters only with exact `stringValue` (`match` is fuzzy). It reads single votes with
+`GET taysistunnot/aanestykset/<year>-<session>-<number>`.
+
+| Category / endpoint | What | Stored in |
+|---|---|---|
+| `aanestys` by `istuntovpvuosi` | roll-call votes with per-MP choices and tallies by group, government/opposition and district; 15 659 votes 2008→ | `votes`, `mp_votes`, `vote_tallies` |
+| `puheenvuoro` by `valtiopaivavuosi` | plenary speeches with full text; 282 515 in all, from 1999 | `speeches`, `group_speeches` |
+| `valtiopaivaasia`, `asiakirjatyyppikoodi = KK` | written questions; 41 907 | `written_questions` |
+
+Still read from the old API: `MemberOfParliament` (members) and `VaskiData` (session minutes, for
+directions). Both were full on 2026-11-26.
+
+### Old API (avoindata)
+
 `https://avoindata.eduskunta.fi/api/v1` — public, no auth, JSON. Row-oriented tables; every table is
 read with `tables/<Table>/rows?perPage=N&page=M` (or `pkStartValue=<id>` to resume by primary key)
 and filtered with `columnName=<col>&columnValue=<val>`. Tables that matter (see
@@ -28,19 +47,52 @@ and filtered with `columnName=<col>&columnValue=<val>`. Tables that matter (see
 ## Status
 
 Steps 1–3 of `docs/handoff-2026-10.md` are done: MPs, plenary roll-call votes from 2015 on with
-what Jaa and Ei meant per vote, and each MP's choice and the documents per vote. Initiatives and
-the join to `an external dataset` are not built yet.
+what Jaa and Ei meant per vote, and each MP's choice and the documents per vote. Since 2026-11-26
+votes come from api.eduskunta.fi, reconciled against the 2026-10-08 avoindata snapshot
+(`docs/reconciliation-2026-11.md`). Plenary speeches, group speeches and written questions are
+loaded from 2015 on. Initiatives and the join to `an external dataset` are not built yet.
 
 ```bash
-.venv/bin/eduskunta load members      # MemberOfParliament, 3 draws of 27–28 pages (~84 requests)
-.venv/bin/eduskunta load votes        # SaliDBAanestys 2015→, 3 draws per year (~650 requests);
-                                      #   --from-year/--to-year, or --minutes-id "PTK n/yyyy vp"
-.venv/bin/eduskunta load directions   # session minutes, 1 request per session (~496)
-.venv/bin/eduskunta load mp-votes     # 3–12 requests per vote (budget votes), ~12 h; resumable
-.venv/bin/eduskunta report mp-votes   # offline: coverage and every per-vote check that failed
+.venv/bin/eduskunta load members        # MemberOfParliament (old API), ~84 requests
+.venv/bin/eduskunta load votes          # api.eduskunta.fi, 1 dataset job per year 2015→ (~12 jobs)
+.venv/bin/eduskunta load directions     # session minutes (old API VaskiData), 1 request per
+                                        #   session; --minutes-id "PTK n/yyyy vp" (repeatable)
+.venv/bin/eduskunta load speeches       # api.eduskunta.fi, 1 dataset job per year 2015→
+.venv/bin/eduskunta load group-speeches # the same, type R only
+.venv/bin/eduskunta load questions      # api.eduskunta.fi KK, 1 dataset job per year 2015→
+.venv/bin/eduskunta report reconcile    # avoindata rows vs api.eduskunta.fi (cached datasets)
+.venv/bin/eduskunta report mp-votes     # offline: coverage and every per-vote check that failed
+.venv/bin/eduskunta report speeches     # offline: by type and year, speakers not in members
+.venv/bin/eduskunta report questions    # offline: by year, askers not in members
 .venv/bin/eduskunta person --person-id 1306 --json   # offline, read-only: one MP's record
-# every load: --refresh bypasses the cache, --db relocates the database
+# loads from api.eduskunta.fi: --from-year/--to-year; every load: --refresh bypasses the cache,
+# --db relocates the database; the top-level --cache-dir relocates the cache
+# old API, kept to document the snapshot: load avoindata-votes, load avoindata-mp-votes
 ```
+
+Backup of the last avoindata state: `data/backup/eduskunta-2026-10-08.db`, read-only. It is the
+only copy of what the old API returned: 2 of its votes are not in the new API.
+
+## Schema (for consumers such as `puolueohjelmat`)
+
+Join key everywhere: `person_id` = `members.person_id` = avoindata `EdustajaHenkiloNumero` =
+api.eduskunta.fi `henkilonumero`/`henkilonro`. The two are the same number space: all 199 MPs of
+vote 2026-94-5 are in `members`, with identical choices and group codes in both APIs. 373
+`person_id`s in `mp_votes` and 373 in `speeches`; all are in `members`.
+
+| Table | One row per | Key | Rows 2026-11-26 |
+|---|---|---|---|
+| `members` (+ `member_terms`, `_districts`, `_groups`, `_minister_posts`) | MP | `person_id` | 2 677 |
+| `votes` | plenary roll call 2015→ | `vote_id`; natural key (`session_year`, `session_number`, `vote_number`) = `vote_key` | 10 362 |
+| `mp_votes` | MP per vote | (`vote_id`, `person_id`) | 2 062 030 |
+| `mp_vote_loads` | vote whose MP rows are stored, with count check | `vote_id` | 10 362 |
+| `vote_documents` | document per vote (avoindata only) | `row_id` | 2 930 307 |
+| `vote_tallies` | group / government-opposition / district tally per vote | (`vote_id`, `kind`, `position`) | 254 883 |
+| `speeches` | plenary speech 2015→ | `speech_id` | 137 306 |
+| `group_speeches` (view) | `speeches` with `type_code = 'R'` | `speech_id` | 2 041 |
+| `written_questions` | KK 2015→ | `question_id` | 7 387 |
+
+Column comments in `eduskuntapaatokset/db.py` are the column reference.
 
 **Offset paging is unreliable.** `pkStartValue` and `sortColumn` are ignored, and pages of a
 filtered table can come back in no stable order: each request returns a random selection, so
@@ -58,6 +110,45 @@ from the local cache.
 draws 2 and 3 added no row to any year or to the members, so the single-pass loads before it had
 lost nothing. The instability is observed on `SaliDBAanestysEdustaja`; `SaliDBAanestysAsiakirja`
 lists over one page are drawn twice as a precaution.
+
+### `votes` from api.eduskunta.fi (2026-11-26 →)
+
+`load votes` stores every vote of each year's dataset by these rules (`api_votes.py`):
+
+- **A vote already stored from avoindata** (`source = 'avoindata'`) keeps its `vote_id`
+  (`AanestysId`), its columns and its MP rows. It gains `vote_key` and its `vote_tallies`.
+  Differences are reported by `report reconcile`, not written over. The only exception: where
+  avoindata gave no MP rows (the 2 Swedish-only votes), the API's are stored with
+  `mp_vote_loads.source = 'api'`.
+- **A vote only the API has** gets `vote_id = year·10⁶ + session·10³ + number` (2026-94-5 would be
+  `2026094005`), far above any `AanestysId`, with `source = 'api'`. Its `mp_votes.row_id` is
+  local, because the API has no row id. `started_at` is the API's local time with offset, and
+  `session_date` is its date. `minutes_url`, `matter_url` and `result_url` are built in the same
+  `https://www.eduskunta.fi/…` form as before. There are no `vote_documents` rows: the API's
+  `kohta.asiakirjat.eduskuntatunnukset` was empty in all 10 360 votes. The main document is
+  `matter`.
+- `choice` is `kayttaytyminen.fi` verbatim (`Jaa`, `Ei`, `Tyhjää`, `Poissa`; no other value
+  occurs). `group_code` is `edkryhmalyhenne.fi`, missing on 2 338 MP rows. The counts are checked
+  as for avoindata, and all 87 API-sourced votes add up.
+- Directions come from the minutes as before (`load directions --minutes-id …`).
+
+Coverage on 2026-11-26: 10 362 votes, 10 277 from avoindata and 85 from the API. The 85 are 72
+held 2026-10-08 → 2026-11-25 and 13 that avoindata never had (12 annulled, and the real roll call
+PTK 125/2024 vp vote 4). Of the 73 that are not annulled, 70 are labelled from the minutes.
+Reconciliation of the snapshot: `docs/reconciliation-2026-11.md`. In short:
+
+- 10 271 of 10 273 votes are identical MP by MP. In the other 2 (2023-60-1/2), one MP is `Poissa`
+  in avoindata and `Jaa` in the API: unknown.
+- 5 annulled flags and 3 vacant-seat totals differ.
+- 2 avoindata votes (2026-60-3, 2026-63-17) are not in the new API.
+
+**`vote_tallies`**: the API's per-vote tallies by parliamentary group (`kind = 'group'`, the full
+group name), government vs opposition (`'government'`: "Hallitusryhmät"/"Oppositioryhmät") and
+electoral district (`'district'`). They are stored for every vote the API has, avoindata ones
+included. They are the API's own aggregation, not recomputed. The group name is not unique per
+vote: 164 votes of 2018–19 list "Sininen eduskuntaryhmä" twice with different tallies, so the key
+includes `position`. Which MPs counted as government in a given vote is the API's reading, and
+whatever relies on it should say so.
 
 ### `votes`
 
@@ -233,6 +324,59 @@ SELECT v.session_date, v.matter, m.choice, v.jaa_label, v.ei_label, v.minutes_ur
 FROM mp_votes m JOIN votes v USING (vote_id) WHERE m.person_id = 1306 ORDER BY v.started_at;
 ```
 
+### `speeches`, `group_speeches`
+
+One row per plenary speech (`speech_id`, e.g. `PUH 114/2026/11/1/11`), from the API's
+`puheenvuoro` category. The source is one dataset job per `valtiopaivavuosi`, excluding
+`puheenvuoroXml`. `group_speeches` is a view of the ryhmäpuheenvuorot (`type_code = 'R'`), the
+group's official position in a debate. `load group-speeches` fetches only those.
+
+- **Speaker:** `person_id` = `puhuja.henkilonro`. Names are kept as given, for auditing only.
+  `speaker_role` is `puhuja.asema` (a minister's title; NULL for MPs speaking as MPs).
+  `speaker_group` is `puhuja.lisatieto` as given.
+- **Text:** `puheenvuoro` verbatim, with interjections in `[brackets]`.
+- **Times:** `started_at`/`ended_at` are UTC as given. `session_date` is the Europe/Helsinki date.
+- **Sources:** `source_url` is a `GET /search?q=…` URL that returns exactly this speech;
+  `minutes_url` is the session's minutes.
+
+Coverage on 2026-11-26, 2015–2026: 137 306 speeches. Every year's dataset equals its count.
+
+| Type | | Speeches |
+|---|---|---|
+| V | Vastauspuheenvuoro | 63 531 |
+| T | Varsinainen puheenvuoro | 57 268 |
+| N | Nopeatahtinen puheenvuoro | 5 823 |
+| E | Esittelypuheenvuoro | 4 192 |
+| R | Ryhmäpuheenvuoro | 2 041 |
+| NULL | blank (`" "`) in the source | 4 451 |
+
+- 78 speeches have no `henkilonro`. They are the oikeusasiamies, the oikeuskansleri and other
+  officials, and are never matched by name.
+- Every `person_id` is in `members`. 7 speeches have no text.
+- The API also has 2 547 group speeches from 1999–2014, outside this window.
+
+```sql
+-- what a group said in a debate, next to how its MPs voted on the matter
+SELECT s.session_date, s.speaker_group, s.first_name, s.last_name, s.matter, s.source_url
+FROM group_speeches s WHERE s.matter = 'VK 7/2026 vp';
+```
+
+### `written_questions`
+
+One row per kirjallinen kysymys (`question_id` = `KK 509/2026 vp`), from the API's
+`valtiopaivaasia` category with `asiakirjatyyppikoodi = KK`, one dataset job per year.
+
+- **Asker:** `person_id` is the first signer (`ensimmainenAllekirjoittaja`, always exactly 1).
+- **Co-signers:** the source gives only a count (`other_signers`), not who they are. They are not
+  attributed to anyone here, so a person's questions are the ones they asked first.
+- **Answer:** `answer_id` and `answer_date` are the `KKV` in the processing documents.
+  `answered_by` is the answering minister's person id.
+
+Coverage on 2026-11-26, 2015–2026:
+- 7 387 questions from 322 askers, all in `members`;
+- 7 329 answered;
+- 2 002 with co-signers.
+
 ### `members` tables
 
 | Table | One row per | From |
@@ -314,8 +458,10 @@ party line; `Poissa` is absent, not opposed. Every claim carries its primary-sou
 ## Layout
 
 ```
-eduskuntapaatokset/   package: api.py (client), db.py (schema), members.py, votes.py, minutes.py,
-                      mp_votes.py, person.py (read-only per-MP record)
+eduskuntapaatokset/   package: eduskunta_api.py (api.eduskunta.fi client), api.py (old avoindata
+                      client), db.py (schema), members.py, api_votes.py, reconcile.py,
+                      speeches.py, questions.py, votes.py + mp_votes.py (avoindata loaders),
+                      minutes.py, person.py (read-only per-MP record)
 config/               taxonomy maps (eduskunta groups → vaalit.fi party labels; topics)
 data/                 SQLite + raw cache (gitignored; personal data, never commit)
 docs/                 handoff and recon notes
