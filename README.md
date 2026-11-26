@@ -50,7 +50,7 @@ Steps 1–3 of `docs/handoff-2026-10.md` are done: MPs, plenary roll-call votes 
 what Jaa and Ei meant per vote, and each MP's choice and the documents per vote. Since 2026-11-26
 votes come from api.eduskunta.fi, reconciled against the 2026-10-08 avoindata snapshot
 (`docs/reconciliation-2026-11.md`). Plenary speeches, group speeches and written questions are
-loaded from 2015 on. Initiatives and the join to `an external dataset` are not built yet.
+loaded from 2015 on. Initiatives and the join to election-compass answers are not built yet.
 
 ```bash
 .venv/bin/eduskunta load members        # MemberOfParliament (old API), ~84 requests
@@ -73,7 +73,7 @@ loaded from 2015 on. Initiatives and the join to `an external dataset` are not b
 Backup of the last avoindata state: `data/backup/eduskunta-2026-10-08.db`, read-only. It is the
 only copy of what the old API returned: 2 of its votes are not in the new API.
 
-## Schema (for consumers such as `puolueohjelmat`)
+## Schema
 
 Join key everywhere: `person_id` = `members.person_id` = avoindata `EdustajaHenkiloNumero` =
 api.eduskunta.fi `henkilonumero`/`henkilonro`. The two are the same number space: all 199 MPs of
@@ -92,7 +92,37 @@ vote 2026-94-5 are in `members`, with identical choices and group codes in both 
 | `group_speeches` (view) | `speeches` with `type_code = 'R'` | `speech_id` | 2 041 |
 | `written_questions` | KK 2015→ | `question_id` | 7 387 |
 
-Column comments in `eduskuntapaatokset/db.py` are the column reference.
+The full column reference is in the comments in `eduskuntapaatokset/db.py`. The vote tables'
+columns:
+
+| Table | Column | Meaning |
+|---|---|---|
+| `votes` | `vote_id` | avoindata `AanestysId`, or `year·10⁶ + session·10³ + number` for API-only votes |
+| | `vote_key` | the API's id, `"<year>-<session>-<number>"` |
+| | `source` | `avoindata` or `api`: where the row's columns came from |
+| | `session_year`, `session_number`, `vote_number` | natural key, unique |
+| | `session_date`, `started_at` | local date; the start time as the source gave it (see the reconciliation for UTC vs local) |
+| | `annulled` | 1 = annulled vote, to be excluded from any count |
+| | `title`, `item_title`, `item_stage` | vote title (äänestysotsikko), agenda item, processing stage |
+| | `matter`, `matter_url` | main matter, e.g. `HE 132/2026 vp`, and its eduskunta.fi page |
+| | `minutes_id`, `minutes_url`, `result_url` | session minutes `PTK n/yyyy vp` and the vote's result page |
+| | `jaa`, `ei`, `tyhjia`, `poissa`, `total` | the vote's totals |
+| | `jaa_label`, `ei_label` | what Jaa and Ei meant, from the minutes; NULL = unknown |
+| | `direction_source`, `evidence`, `direction_note` | `minutes`, the verbatim sentence, or why the labels are NULL |
+| | `title_jaa_label`, `title_ei_label` | labels parsed from "… JAA / … EI" titles (2025→), a cross-check only |
+| | `source_url`, `loaded_at` | primary-source URL of the row; load time (UTC) |
+| `mp_votes` | `vote_id`, `person_id` | the vote and the MP (henkilönumero) |
+| | `choice` | `Jaa`, `Ei`, `Tyhjää` or `Poissa`, verbatim; nothing imputed |
+| | `group_code` | the MP's parliamentary group in that vote, raw (`sd`, `kok`, `vihr` …); may be NULL |
+| | `first_name`, `last_name` | as given, for auditing only |
+| | `row_id` | avoindata `EdustajaId`, or a local id |
+| `mp_vote_loads` | `vote_id` | the vote whose MP rows are stored |
+| | `counts_match` | 1 = the MP rows add up to the vote's totals |
+| | `check_note` | every deviation, including `api_differs: …` for disputed values |
+| | `source` | `avoindata` or `api`: where the MP rows came from |
+| `vote_tallies` | `vote_id`, `kind`, `position` | key; `kind` is `group`, `government` or `district` |
+| | `name` | the group, "Hallitusryhmät"/"Oppositioryhmät", or the district |
+| | `jaa`, `ei`, `tyhjia`, `poissa`, `total` | the tally, as the API gives it |
 
 **Offset paging is unreliable.** `pkStartValue` and `sortColumn` are ignored, and pages of a
 filtered table can come back in no stable order: each request returns a random selection, so
