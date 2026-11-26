@@ -141,14 +141,18 @@ def direction_for(vote: sqlite3.Row | dict, mv: MinutesVote | None, *,
             "evidence": mv.evidence, "direction_note": ",".join(notes) or None}
 
 
-def load_directions(client: Client, conn: sqlite3.Connection, *, refresh: bool = False) -> dict:
-    """Fetch the minutes of every session in ``votes`` and set the direction columns.
+def load_directions(client: Client, conn: sqlite3.Connection, *, refresh: bool = False,
+                    minutes_ids: list[str] | None = None) -> dict:
+    """Fetch the minutes of every session in ``votes`` (or only *minutes_ids*) and set the
+    direction columns.
 
     One VaskiData request per session (cached). Commits after each session, so an interrupted
     run resumes from the cache.
     """
     sessions = [r[0] for r in conn.execute(
         "SELECT DISTINCT minutes_id FROM votes WHERE minutes_id IS NOT NULL ORDER BY minutes_id")]
+    if minutes_ids:
+        sessions = [s for s in sessions if s in set(minutes_ids)]
     stats = {"sessions": len(sessions), "minutes_missing": 0, "votes": 0, "labelled": 0}
     for i, minutes_id in enumerate(sessions, 1):
         text = fetch_minutes_text(client, minutes_id, refresh=refresh)
