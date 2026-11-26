@@ -173,13 +173,37 @@ def store_member(conn: sqlite3.Connection, m: Member, loaded_at: str) -> None:
     conn.execute(f"INSERT INTO members ({', '.join(cols)}) "
                  f"VALUES ({', '.join(':' + c for c in cols)}) "
                  f"ON CONFLICT(person_id) DO UPDATE SET {updates}", row)
+    stored = [dict(r) for r in conn.execute(
+        "SELECT title, cabinet, start_date, end_date FROM member_minister_posts "
+        "WHERE person_id = ?", (m.person_id,))]
+    posts = [keep_year_precision(p, stored) for p in m.minister_posts]
     for t in CHILD_TABLES:
         conn.execute(f"DELETE FROM {t} WHERE person_id = ?", (m.person_id,))
     pid = {"person_id": m.person_id}
     insert_many(conn, "member_terms", [{**pid, **r} for r in m.terms])
     insert_many(conn, "member_districts", [{**pid, **r} for r in m.districts])
     insert_many(conn, "member_groups", [{**pid, **r} for r in m.groups])
-    insert_many(conn, "member_minister_posts", [{**pid, **r} for r in m.minister_posts])
+    insert_many(conn, "member_minister_posts", [{**pid, **r} for r in posts])
+
+
+def keep_year_precision(post: dict, stored: list[dict]) -> dict:
+    """Undo the API's widening of a year-only date when the stored row says it was one.
+
+    avoindata gave some early posts as years (``1983``–``1987``); api.eduskunta.fi gives the same
+    posts as ``1983-01-01``–``1987-12-31``, a precision nobody recorded. When a stored post with
+    the same title and cabinet has exactly those years, its year-only dates are kept. A post
+    with no such stored row keeps the API's dates (three posts genuinely run 1 Jan–31 Dec).
+    """
+    s, e = post["start_date"] or "", post["end_date"] or ""
+    for old in stored:
+        if (old["title"], old["cabinet"]) != (post["title"], post["cabinet"]):
+            continue
+        os_, oe = old["start_date"] or "", old["end_date"] or ""
+        start_ok = s == os_ or (len(os_) == 4 and s == f"{os_}-01-01")
+        end_ok = e == oe or (len(oe) == 4 and e == f"{oe}-12-31")
+        if start_ok and end_ok and (len(os_) == 4 or len(oe) == 4):
+            return {**post, "start_date": old["start_date"], "end_date": old["end_date"]}
+    return post
 
 
 def load_members(api: EduskuntaApi, conn: sqlite3.Connection, *, refresh: bool = False) -> dict:

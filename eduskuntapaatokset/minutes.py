@@ -197,9 +197,12 @@ class MinutesSource:
     def _doc_text(self, a: dict) -> str:
         if (a.get("fullText") or "").strip():
             return xml_to_text(a["fullText"])
-        xml = self.api.document_xml(a["edktunnus"], refresh=self.refresh)
+        text = xml_to_text(self.api.document_xml(a["edktunnus"], refresh=self.refresh) or "")
+        if not text:
+            # a missing part must not turn the session's stored labels into "not in minutes"
+            raise DatasetError(f"{a['edktunnus']}: no fullText and no XML")
         self.xml_documents.append(a["edktunnus"])
-        return xml_to_text(xml or "")
+        return text
 
     def _docs_text(self, docs: list[dict]) -> str:
         docs = sorted(docs, key=lambda a: a.get("edktunnus") or "")

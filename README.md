@@ -239,13 +239,13 @@ PTK 94/2026 vp, held 2026-10-07; no other vote added, removed or changed):
   before 2025 were compared with the minutes labels: 8024 agree with "A = Jaa", 284 cannot be
   compared, and 1 is reversed. Vote 47449 is titled "Pöydällepanon ajankohta, Mika Niikko / Aki
   Lindeń", but its minutes (PTK 114/2021 vp) put Lindén's proposal on Jaa, with a matching tally.
-- **Unlabelled (`jaa_label IS NULL`, 57 votes):** `direction_note` says why. The 54
-  `not_in_minutes_or_ambiguous` are 14 annulled votes, the 2 Swedish-only votes (minutes in
-  Swedish), 33 votes stated in other sentence shapes (e.g. prime-minister election, urgency
-  votes "julistaminen kiireelliseksi"), and the 5 votes of PTK 94/2026 vp, which the minutes text
-  fetched on 2026-10-08 does not state (rerun `load directions --refresh` later). The 3
-  `tally_mismatch` votes (43875, 43877, 43879) have minutes stating one more absent MP than the
-  vote row. Treat all 57 as direction unknown.
+- **Unlabelled (`jaa_label IS NULL`, 67 votes on 2026-11-26):** `direction_note` says why. 26
+  are annulled votes and 36 are stated in sentence shapes the parser does not read (e.g.
+  prime-minister election, urgency votes "julistaminen kiireelliseksi"), all
+  `not_in_minutes_or_ambiguous`. The 2 Swedish-only votes (`PR 73/2023 rd`, `PR 80/2019 rd`) are
+  `minutes_missing` from the api.eduskunta.fi loader (no Finnish minutes id to look up; they were
+  `not_in_minutes_or_ambiguous` before). The 3 `tally_mismatch` votes (43875, 43877, 43879) have
+  minutes stating one more absent MP than the vote row. Treat all 67 as direction unknown.
 - **`label_untrimmed` (14 votes):** a speaker heading or motion text ran into the label. The
   direction is sound; read `evidence` for the wording.
 - **Labels are the minutes' wording**, often "Mietintö" vs "X:n ehdotus N". Which side is the
@@ -454,13 +454,13 @@ Differences:
 
 | What | Rows | Reading |
 |---|---|---|
-| `profession` | 240 | 238 lose a trailing honorary title (`…, rovasti`, `…, lääkintöneuvos`): the new API has no arvonimi. 2 are reworded. |
+| `profession` | 240 | 238 are the stored value cut short: trailing items are gone, mostly honorary titles (`…, rovasti`, `…, lääkintöneuvos`) but also posts (`…, yliopiston rehtori`). 2 are reworded. Taken as the source now says; the 2026-10-08 values are in `data/backup/eduskunta-2026-10-08.db`. |
 | `minister` | 7 | now 19 MPs, 12 before; the 19 are exactly the open-ended `member_minister_posts` (e.g. 947 pääministeri, 1306 opetusministeri). The old flag was stale. |
 | `first_name` | 7 | all historical records (person_id ≥ 910 000); source edits such as `Eemil` → `Emil`, `Jussi` → `Walter Jussi`. |
 | `death_date` | 3 | deaths recorded since 2026-10-08 (112, 258, 910091). |
 | `mp_ended_date` | 1 | 920: `2019-04-16` (was NULL). |
 | `member_groups` | 138 rows | 137 carry the group's name at the time (`Suomen kansan demokraattisen liiton eduskuntaryhmä` where avoindata said `Vasemmistoliiton eduskuntaryhmä`); code and dates unchanged. 1 (911437, 1945) changed code `kesk01` → `lkp01`. |
-| `member_minister_posts` | 37 rows | 36 year-only spans (`1983`–`1987`) now arrive as `1983-01-01`–`1987-12-31`. That precision is the API's, not a fact; 3 other posts have genuine 1 Jan–31 Dec dates, so it cannot be undone by rule. 1 end date one day later (923). |
+| `member_minister_posts` | 1 row | 923: end date `2023-06-20` (was `2023-06-19`). Besides, 36 year-only spans (`1983`–`1987`) arrive as `1983-01-01`–`1987-12-31`, a precision nobody recorded; `keep_year_precision` keeps the stored year-only row when title, cabinet and years match, so they are not changed. A post first seen in the new API keeps its dates as given (3 posts genuinely run 1 Jan–31 Dec). |
 | `member_districts` | 37 persons | 18 end and 8 start dates differ; 9 persons have a different number of spans (8 × two merged into one, 1 × four into three with moved dates: 300); 2 historical names; 1 span added (910458). |
 | `member_terms` | 9 persons | adjacent spans merged into one (all before 1925). |
 

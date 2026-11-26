@@ -504,31 +504,13 @@ Columns: code, name, start_date, end_date, is_current. Rows compared as a multis
 | 911791 | kok01 Suomalainen puolue 1907-05-22 1909-05-31 0<br>kok01 Suomalainen puolue 1910-03-01 1911-01-31 0 | kok01 Kansallisen kokoomuksen eduskuntaryhmä 1907-05-22 1909-05-31 0<br>kok01 Kansallisen kokoomuksen eduskuntaryhmä 1910-03-01 1911-01-31 0 |
 | 911812 | lk01 NULL 1984-07-16 1987-03-20 0 | lk01 Liisa Kulhian eduskuntaryhmä 1984-07-16 1987-03-20 0 |
 
-### `member_minister_posts` (19 persons; rows 1315 → 1315)
+### `member_minister_posts` (1 persons; rows 1315 → 1315)
 
 Columns: title, cabinet, start_date, end_date. Rows compared as a multiset per person.
 
 | person_id | old rows not in new | new rows not in old |
 |---|---|---|
-| 142 | ministeri opetusministeriössä Sorsa IV 1983 1987 | ministeri opetusministeriössä Sorsa IV 1983-01-01 1987-12-31 |
-| 169 | työvoimaministeri Sorsa IV 1983 1987 | työvoimaministeri Sorsa IV 1983-01-01 1987-12-31 |
-| 176 | sosiaali- ja terveysministeri Sorsa 1972 1975<br>toinen valtiovarainministeri Paasio II 1972 1972 | sosiaali- ja terveysministeri Sorsa 1972-01-01 1975-12-31<br>toinen valtiovarainministeri Paasio II 1972-01-01 1972-12-31 |
 | 923 | pohjoismaisen yhteistyön ja tasa-arvon ministeri Marin 2019-12-10 2023-06-19 | pohjoismaisen yhteistyön ja tasa-arvon ministeri Marin 2019-12-10 2023-06-20 |
-| 910007 | toinen valtiovarainministeri Paasio 1966 1968<br>toinen valtiovarainministeri Koivisto 1968 1970 | toinen valtiovarainministeri Paasio 1966-01-01 1968-12-31<br>toinen valtiovarainministeri Koivisto 1968-01-01 1970-12-31 |
-| 910013 | liikenneministeri Sorsa III 1982 1983 | liikenneministeri Sorsa III 1982-01-01 1983-12-31 |
-| 910107 | toinen valtiovarainministeri Sorsa 1972 1975 | toinen valtiovarainministeri Sorsa 1972-01-01 1975-12-31 |
-| 910226 | sosiaaliministeri Linkomies 1943 1944<br>sosiaaliministeri Hackzell 1944 1944<br>salkuton ministeri Fagerholm 1948 1948<br>toinen valtiovarainministeri Fagerholm 1948 1949<br>ministeri valtioneuvoston kansliassa Fagerholm 1948 1949<br>sosiaaliministeri Fagerholm 1949 1950 | ministeri valtioneuvoston kansliassa Fagerholm 1948-01-01 1949-12-31<br>salkuton ministeri Fagerholm 1948-01-01 1948-12-31<br>sosiaaliministeri Linkomies 1943-01-01 1944-12-31<br>sosiaaliministeri Hackzell 1944-01-01 1944-12-31<br>sosiaaliministeri Fagerholm 1949-01-01 1950-12-31<br>toinen valtiovarainministeri Fagerholm 1948-01-01 1949-12-31 |
-| 910234 | oikeusministeri Cajander III 1937 1938 | oikeusministeri Cajander III 1937-01-01 1938-12-31 |
-| 910243 | kulkulaitosten ja yleisten töiden ministeri Koivisto 1968 1970<br>liikenneministeri Koivisto 1970 1970<br>työvoimaministeri Miettunen II 1975 1976 | kulkulaitosten ja yleisten töiden ministeri Koivisto 1968-01-01 1970-12-31<br>liikenneministeri Koivisto 1970-01-01 1970-12-31<br>työvoimaministeri Miettunen II 1975-01-01 1976-12-31 |
-| 910269 | II kulkulaitosten ja yleisten töiden ministeri Rangell 1941 1943 | II kulkulaitosten ja yleisten töiden ministeri Rangell 1941-01-01 1943-12-31 |
-| 910271 | II kulkulaitosten ja yleisten töiden ministeri Kuuskoski 1958 1958 | II kulkulaitosten ja yleisten töiden ministeri Kuuskoski 1958-01-01 1958-12-31 |
-| 910274 | II maatalousministeri Sukselainen II 1959 1961 | II maatalousministeri Sukselainen II 1959-01-01 1961-12-31 |
-| 910297 | kauppa- ja teollisuusministeri Karjalainen II 1970 1971<br>ministeri sosiaali- ja terveysministeriössä Karjalainen II 1970 1971<br>kauppa- ja teollisuusministeri Miettunen III 1976 1977<br>ministeri kauppa- ja teollisuusministeriössä Sorsa III 1982 1983 | kauppa- ja teollisuusministeri Karjalainen II 1970-01-01 1971-12-31<br>kauppa- ja teollisuusministeri Miettunen III 1976-01-01 1977-12-31<br>ministeri kauppa- ja teollisuusministeriössä Sorsa III 1982-01-01 1983-12-31<br>ministeri sosiaali- ja terveysministeriössä Karjalainen II 1970-01-01 1971-12-31 |
-| 910305 | sisäasiainministeri Sunila II 1931 1932<br>salkuton ministeri Cajander III 1939 1939<br>sisäasiainministeri Ryti 1939 1940<br>sisäasiainministeri Ryti II 1940 1941<br>sisäasiainministeri Rangell 1941 1941 | salkuton ministeri Cajander III 1939-01-01 1939-12-31<br>sisäasiainministeri Sunila II 1931-01-01 1932-12-31<br>sisäasiainministeri Ryti 1939-01-01 1940-12-31<br>sisäasiainministeri Ryti II 1940-01-01 1941-12-31<br>sisäasiainministeri Rangell 1941-01-01 1941-12-31 |
-| 910952 | salkuton ministeri Kallio III 1929 1929<br>II sosiaaliministeri Kallio III 1929 1930 | II sosiaaliministeri Kallio III 1929-01-01 1930-12-31<br>salkuton ministeri Kallio III 1929-01-01 1929-12-31 |
-| 911125 | liikenneministeri Paasio II 1972 1972<br>työvoimaministeri Sorsa 1972 1975 | liikenneministeri Paasio II 1972-01-01 1972-12-31<br>työvoimaministeri Sorsa 1972-01-01 1975-12-31 |
-| 911253 | puolustusministeri Sorsa IV 1983 1987 | puolustusministeri Sorsa IV 1983-01-01 1987-12-31 |
-| 911594 | vt. sisäasiainministeri Tanner 1927 1927 | vt. sisäasiainministeri Tanner 1927-01-01 1927-12-31 |
 
 ## directions
 

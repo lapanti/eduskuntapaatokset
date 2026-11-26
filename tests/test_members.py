@@ -12,6 +12,7 @@ from eduskuntapaatokset.members import (
     cabinet_name,
     code,
     iso_date,
+    keep_year_precision,
     load_members,
     parse_kansanedustaja,
 )
@@ -152,6 +153,19 @@ def test_load_members_idempotent_and_keeps_unsourced_columns(tmp_path):
     assert a["source_url"] == "https://api.eduskunta.fi/api/v1/kansanedustajat/102"
     new = conn.execute("SELECT sort_name, person_type FROM members WHERE person_id = 1306")
     assert new.fetchone()[:] == (None, None)
+
+
+def test_keep_year_precision():
+    post = {"title": "työvoimaministeri", "cabinet": "Sorsa IV",
+            "start_date": "1983-01-01", "end_date": "1987-12-31"}
+    year_only = {**post, "start_date": "1983", "end_date": "1987"}
+    assert keep_year_precision(post, [year_only]) == year_only
+    assert keep_year_precision(post, []) == post  # nothing stored: the API's dates
+    assert keep_year_precision(post, [post]) == post  # genuine 1 Jan–31 Dec
+    other = {**year_only, "cabinet": "Sorsa III"}
+    assert keep_year_precision(post, [other]) == post
+    assert keep_year_precision({**post, "end_date": "1987-06-30"}, [year_only])["end_date"] \
+        == "1987-06-30"
 
 
 def test_load_members_stores_nothing_when_short(tmp_path):

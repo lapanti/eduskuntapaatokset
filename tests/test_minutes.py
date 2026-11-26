@@ -221,3 +221,17 @@ def test_load_directions_sets_labels_and_leaves_incomplete_years_alone(tmp_path)
                      "votes_without_minutes": 0, "fallback_sessions": 0, "xml_documents": 0}
     assert dict(conn.execute("SELECT vote_id, jaa_label FROM votes").fetchall()) == \
         {1: "Mietintö", 2: "kept"}
+
+
+def test_load_directions_leaves_a_session_alone_when_a_document_has_no_text(tmp_path):
+    conn = connect(tmp_path / "t.db")
+    upsert(conn, "votes", {"vote_id": 1, "minutes_id": "PTK 73/2023 vp", "language": "fi",
+                           "session_year": 2023, "session_number": 73, "vote_number": 8,
+                           "jaa": 95, "ei": 43, "tyhjia": 0, "poissa": 61, "jaa_label": "kept",
+                           "source_url": "x", "loaded_at": "x"}, "vote_id")
+    conn.commit()
+    by_query = {("2023", "PTK"): [doc("E9", "PTK 73/2023 vp", "PTK", "")]}  # and no XML
+    with fake_api(tmp_path, by_query) as api:
+        stats = load_directions(api, conn)
+    assert (stats["incomplete"], stats["votes"]) == (1, 0)
+    assert conn.execute("SELECT jaa_label FROM votes").fetchone()[0] == "kept"
