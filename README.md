@@ -23,9 +23,15 @@ ids, and filters only with exact `stringValue` (`match` is fuzzy). It reads sing
 | `aanestys` by `istuntovpvuosi` | roll-call votes with per-MP choices and tallies by group, government/opposition and district; 15 659 votes 2008→ | `votes`, `mp_votes`, `vote_tallies` |
 | `puheenvuoro` by `valtiopaivavuosi` | plenary speeches with full text; 282 515 in all, from 1999 | `speeches`, `group_speeches` |
 | `valtiopaivaasia`, `asiakirjatyyppikoodi = KK` | written questions; 41 907 | `written_questions` |
+| `kansanedustaja`, all | MPs; 2 677 | `members` + child tables |
+| `asiakirja` by `valtiopaivavuosi`, `asiakirjatyyppikoodi = PTK` | session minutes (`fullText`), for directions | `votes.jaa_label` … |
+| `GET asiakirjat/edktunnus/{id}/xml` | a document's raw XML, where the index has no `fullText` | (directions) |
 
-Still read from the old API: `MemberOfParliament` (members) and `VaskiData` (session minutes, for
-directions). Both were full on 2026-11-26.
+Nothing is read from the old API any more except by the `avoindata-*` commands. Members and
+directions moved on 2026-11-26; reconciliation in
+`docs/reconciliation-members-directions-2026-11.md` and under "Members and directions on the new
+API" below. `GET asiakirjat/eduskuntatunnus/PTK n/yyyy vp` is not used: for PTK 94/2026 vp it
+returned 10 of the session's 20 documents one day and none the next.
 
 ### Old API (avoindata)
 
@@ -53,10 +59,10 @@ votes come from api.eduskunta.fi, reconciled against the 2026-10-08 avoindata sn
 loaded from 2015 on. Initiatives and the join to election-compass answers are not built yet.
 
 ```bash
-.venv/bin/eduskunta load members        # MemberOfParliament (old API), ~84 requests
+.venv/bin/eduskunta load members        # api.eduskunta.fi kansanedustaja, 1 dataset job
 .venv/bin/eduskunta load votes          # api.eduskunta.fi, 1 dataset job per year 2015→ (~12 jobs)
-.venv/bin/eduskunta load directions     # session minutes (old API VaskiData), 1 request per
-                                        #   session; --minutes-id "PTK n/yyyy vp" (repeatable)
+.venv/bin/eduskunta load directions     # session minutes, 1 asiakirja dataset job per year
+                                        #   (+ raw XML where needed); --minutes-id "PTK n/yyyy vp"
 .venv/bin/eduskunta load speeches       # api.eduskunta.fi, 1 dataset job per year 2015→
 .venv/bin/eduskunta load group-speeches # the same, type R only
 .venv/bin/eduskunta load questions      # api.eduskunta.fi KK, 1 dataset job per year 2015→
@@ -422,21 +428,57 @@ Coverage on 2026-11-26, 2015–2026:
 
 | Table | One row per | From |
 |---|---|---|
-| `members` | MP (`person_id` = `personId` = `EdustajaHenkiloNumero`) | `XmlDataFi` + API columns |
-| `member_terms` | term served (`Edustajatoimi`) | XML |
-| `member_districts` | vaalipiiri period, `is_current` for `NykyinenVaalipiiri` | XML |
-| `member_groups` | group membership span, `is_current` for `NykyinenEduskuntaryhma` | XML |
-| `member_minister_posts` | ministerial post with cabinet | XML |
+| `members` | MP (`person_id` = `henkilonro` = `EdustajaHenkiloNumero`) | `kansanedustaja` |
+| `member_terms` | term served (`edustajatoimet`) | ″ |
+| `member_districts` | vaalipiiri period (`vaalipiirit`), `is_current` = no end date | ″ |
+| `member_groups` | group membership span (`eduskuntaryhmat`), `is_current` = no end date | ″ |
+| `member_minister_posts` | ministerial post with cabinet (`valtioneuvostonJasenyydet.fi`) | ″ |
 
-Dates are ISO text. `birth_year` and some death dates are year-only in the source. Group codes stay
-raw (`r01`, `sd01`); mapping them to vaalit.fi party labels belongs to the join step.
+Dates are ISO text; `birth_year` and `death_date` are years. Group and district codes keep the
+avoindata form (`r01`, `sd01`, `vars02`; the API's `KOK01~KANSALLISEN KOKOOMUKSEN EDUSKUNTARYHMÄ`
+is cut at `~` and lower-cased); mapping them to vaalit.fi party labels belongs to the join step.
+`party` is `viimeisinEduskuntaryhma.nimi.en` for sitting MPs (`edustajantoimenTila = Nykyinen`),
+`minister` is `nykyinenMinisteriys` being set. `sort_name` (`LajitteluNimi`) and `person_type`
+(`tyyppiKoodi`) are not in the new API: they hold the avoindata values of 2026-10-08, are kept on
+reload, and are NULL for anyone added later. Each member's primary source is `members.source_url`,
+`https://api.eduskunta.fi/api/v1/kansanedustajat/<person_id>`.
+
+### Members and directions on the new API
+
+Both loaders were run into a scratch database on 2026-11-26 and diffed against the avoindata
+rows; every difference is listed in `docs/reconciliation-members-directions-2026-11.md`.
+
+**Members.** 2 677 MPs in both, same `person_id`s, same `last_name`, `full_first_names`,
+`birth_year`, `birth_place`, `gender`, `home_municipality`, `party`, current group and district.
+Differences:
+
+| What | Rows | Reading |
+|---|---|---|
+| `profession` | 240 | 238 lose a trailing honorary title (`…, rovasti`, `…, lääkintöneuvos`): the new API has no arvonimi. 2 are reworded. |
+| `minister` | 7 | now 19 MPs, 12 before; the 19 are exactly the open-ended `member_minister_posts` (e.g. 947 pääministeri, 1306 opetusministeri). The old flag was stale. |
+| `first_name` | 7 | all historical records (person_id ≥ 910 000); source edits such as `Eemil` → `Emil`, `Jussi` → `Walter Jussi`. |
+| `death_date` | 3 | deaths recorded since 2026-10-08 (112, 258, 910091). |
+| `mp_ended_date` | 1 | 920: `2019-04-16` (was NULL). |
+| `member_groups` | 138 rows | 137 carry the group's name at the time (`Suomen kansan demokraattisen liiton eduskuntaryhmä` where avoindata said `Vasemmistoliiton eduskuntaryhmä`); code and dates unchanged. 1 (911437, 1945) changed code `kesk01` → `lkp01`. |
+| `member_minister_posts` | 37 rows | 36 year-only spans (`1983`–`1987`) now arrive as `1983-01-01`–`1987-12-31`. That precision is the API's, not a fact; 3 other posts have genuine 1 Jan–31 Dec dates, so it cannot be undone by rule. 1 end date one day later (923). |
+| `member_districts` | 37 persons | 18 end and 8 start dates differ; 9 persons have a different number of spans (8 × two merged into one, 1 × four into three with moved dates: 300); 2 historical names; 1 span added (910458). |
+| `member_terms` | 9 persons | adjacent spans merged into one (all before 1925). |
+
+The interrupted mandates the README noted (10 MPs with a current district but no current group)
+are exactly the `edustajantoimenTila = Keskeytynyt` MPs of the new API.
+
+**Directions.** All 10 362 votes recomputed from api.eduskunta.fi minutes, and every stored
+`jaa_label`/`ei_label` came out identical (10 295 labelled). The year datasets have a `PTK`
+document with `fullText` for 506 of the 508 sessions; PTK 73/2023 vp (135 votes) has a PTK with
+empty `fullText` and PTK 70/2015 vp (13 votes) has no PTK at all, so 56 documents were read from
+raw XML (`&quot;` entities decoded). Differences: the 2 Swedish-id votes (`PR 73/2023 rd`,
+`PR 80/2019 rd`) are now `minutes_missing` instead of `not_in_minutes_or_ambiguous` (still
+unlabelled), and 2 `evidence` strings lose a space before a full stop (45207, 45299).
 
 Caveats observed in the 2026-10-06 load and the 2026-10-08 reload (3 draws, merged by `personId`):
 2677 MPs both times, none added or removed. The only row that changed is person_id 1274, whose
 XML had gained profession, home municipality and career between the two dates; the later version
-is stored. The source of the 2705 in the table above is still unknown; `tables/counts` gives import deltas, not totals. Every member's primary source is its
-`members.source_url`, i.e.
-`https://avoindata.eduskunta.fi/api/v1/tables/MemberOfParliament/rows?columnName=personId&columnValue=<person_id>`.
+is stored. The source of the 2705 in the table above is still unknown; `tables/counts` gives import deltas, not totals.
 
 - **"Current" fields are not proof of a sitting MP.** 210 MPs have a current district but only 200
   a current group. The other 10 (person_id 926, 941, 963, 1310, 1340, 1387, 1400, 1451, 1487, 1494)
@@ -445,10 +487,10 @@ is stored. The source of the 2705 in the table above is still unknown; `tables/c
   ```sql
   SELECT person_id FROM members WHERE current_district_code IS NOT NULL AND current_group_code IS NULL;
   ```
-- **`minister` is the API's flag, not the XML.** It marks 12 MPs, while 19 have an open-ended
-  `member_minister_posts` row. Example: person_id 1306 has flag 0 and an opetusministeri post from
-  2024-07-05 with no end date. Neither source is authoritative alone; check the valtioneuvosto
-  record before claiming someone is or was minister on a date.
+- **`minister` is a current flag.** From avoindata it marked 12 MPs while 19 had an open-ended
+  `member_minister_posts` row (e.g. 1306, opetusministeri since 2024-07-05, flag 0). From
+  api.eduskunta.fi (`nykyinenMinisteriys`) it marks those 19. Check the valtioneuvosto record
+  before claiming someone is or was minister on a date.
   ```sql
   SELECT p.person_id, m.minister, p.title, p.start_date FROM member_minister_posts p
   JOIN members m USING (person_id) WHERE p.end_date IS NULL;
