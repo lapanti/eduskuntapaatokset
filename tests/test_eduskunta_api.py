@@ -5,7 +5,7 @@ import pytest
 
 from eduskuntapaatokset.api_votes import derived_vote_id, load_api_votes, matter_url, store_api_vote
 from eduskuntapaatokset.db import connect, insert_many, upsert
-from eduskuntapaatokset.eduskunta_api import EduskuntaApi, all_of, exact
+from eduskuntapaatokset.eduskunta_api import EduskuntaApi, all_of, current_year, exact, stale
 from eduskuntapaatokset.questions import question_row
 from eduskuntapaatokset.reconcile import reconcile
 from eduskuntapaatokset.speeches import local_date, speech_row
@@ -270,3 +270,10 @@ def test_avoindata_load_never_replaces_api_vote(tmp_path):
 def test_matter_url(matter, url):
     assert matter_url(matter) == (f"https://www.eduskunta.fi/valtiopaivaasiat/{url}"
                                   if url else None)
+
+
+def test_stale_refetches_the_current_year_only():
+    y = current_year()
+    assert stale(y, False) and stale(y + 1, False)
+    assert not stale(y - 1, False) and not stale(None, False)
+    assert stale(y - 1, True)

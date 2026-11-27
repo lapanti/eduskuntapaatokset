@@ -57,6 +57,16 @@ def _transient(exc: Exception) -> bool:
             and (exc.response.status_code >= 500 or exc.response.status_code == 429))
 
 
+def current_year() -> int:
+    return time.gmtime().tm_year
+
+
+def stale(year: int | None, refresh: bool) -> bool:
+    """Whether a per-year dataset must be refetched: on ``refresh``, and always for the current
+    year (or later), which is still growing; past years are read from the cache."""
+    return refresh or (year is not None and year >= current_year())
+
+
 def exact(prop: str, value: str) -> dict:
     """Exact-match expression on a keyword property."""
     return {"property": prop, "stringValue": value}

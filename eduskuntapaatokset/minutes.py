@@ -28,7 +28,7 @@ from dataclasses import dataclass
 
 import httpx
 
-from eduskuntapaatokset.eduskunta_api import DatasetError, EduskuntaApi, all_of, exact
+from eduskuntapaatokset.eduskunta_api import DatasetError, EduskuntaApi, all_of, exact, stale
 
 log = logging.getLogger(__name__)
 
@@ -183,7 +183,7 @@ class MinutesSource:
             try:
                 ds = self.api.dataset(CATEGORY, all_of(exact("valtiopaivavuosi", str(year)),
                                                        exact("asiakirjatyyppikoodi", "PTK")),
-                                      sort=SORT, refresh=self.refresh)
+                                      sort=SORT, refresh=stale(year, self.refresh))
             except (DatasetError, httpx.HTTPError) as e:
                 # remembered, so a failed or stuck job is not resubmitted for every session
                 log.error("minutes %d: dataset failed (%s); year skipped", year, e)
@@ -230,7 +230,7 @@ class MinutesSource:
         if minutes_id in docs:
             return self._docs_text(docs[minutes_id])
         ds = self.api.dataset(CATEGORY, exact("eduskuntatunnus", minutes_id), sort=SORT,
-                              refresh=self.refresh)
+                              refresh=stale(year, self.refresh))
         if not ds.complete:
             raise DatasetError(f"{minutes_id}: dataset {len(ds.rows)} rows, {ds.expected} expected")
         found = [r["asiakirja"] for r in ds.rows.values()
@@ -246,7 +246,8 @@ def directions(source: MinutesSource, conn: sqlite3.Connection,
     sessions = [r[0] for r in conn.execute(
         "SELECT DISTINCT minutes_id FROM votes WHERE minutes_id IS NOT NULL ORDER BY minutes_id")]
     if minutes_ids:
-        sessions = [s for s in sessions if s in set(minutes_ids)]
+        wanted = set(minutes_ids)
+        sessions = [s for s in sessions if s in wanted]
     for minutes_id in sessions:
         try:
             text = source.text(minutes_id)

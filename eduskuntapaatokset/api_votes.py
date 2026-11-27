@@ -28,7 +28,7 @@ import sqlite3
 from datetime import UTC, datetime
 
 from eduskuntapaatokset.db import insert_many, upsert
-from eduskuntapaatokset.eduskunta_api import EduskuntaApi, exact
+from eduskuntapaatokset.eduskunta_api import EduskuntaApi, exact, stale
 from eduskuntapaatokset.mp_votes import check_counts
 from eduskuntapaatokset.votes import FIRST_YEAR, SITE, parse_title_labels
 
@@ -220,7 +220,7 @@ def _store_mp_rows(conn: sqlite3.Connection, vote, rows: list[dict], loaded_at: 
 
 def year_dataset(api: EduskuntaApi, year: int, *, refresh: bool = False):
     return api.dataset("aanestys", exact("istuntovpvuosi", str(year)), sort=SORT,
-                       refresh=refresh)
+                       refresh=stale(year, refresh))
 
 
 def load_api_votes(api: EduskuntaApi, conn: sqlite3.Connection, *, first_year: int = FIRST_YEAR,

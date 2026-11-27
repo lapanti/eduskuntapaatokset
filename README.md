@@ -71,7 +71,8 @@ loaded from 2015 on. Initiatives and the join to election-compass answers are no
 .venv/bin/eduskunta report speeches     # offline: by type and year, speakers not in members
 .venv/bin/eduskunta report questions    # offline: by year, askers not in members
 .venv/bin/eduskunta person --person-id 1306 --json   # offline, read-only: one MP's record
-# loads from api.eduskunta.fi: --from-year/--to-year; every load: --refresh bypasses the cache,
+# loads from api.eduskunta.fi: --from-year/--to-year; the current year is always refetched,
+# past years come from the cache; every load: --refresh refetches every year,
 # --db relocates the database; the top-level --cache-dir relocates the cache
 # old API, kept to document the snapshot: load avoindata-votes, load avoindata-mp-votes
 ```

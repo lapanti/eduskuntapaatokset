@@ -22,7 +22,7 @@ from zoneinfo import ZoneInfo
 
 from eduskuntapaatokset.api_votes import fi
 from eduskuntapaatokset.db import upsert
-from eduskuntapaatokset.eduskunta_api import EduskuntaApi, all_of, exact
+from eduskuntapaatokset.eduskunta_api import EduskuntaApi, all_of, exact, stale
 from eduskuntapaatokset.votes import FIRST_YEAR, SITE
 
 log = logging.getLogger(__name__)
@@ -107,7 +107,8 @@ def load_speeches(api: EduskuntaApi, conn: sqlite3.Connection, *, first_year: in
         loaded_at = datetime.now(UTC).isoformat(timespec="seconds")
         expr = all_of(exact("valtiopaivavuosi", str(year)),
                       exact("puheenvuorotyyppikoodi", type_code) if type_code else None)
-        ds = api.dataset("puheenvuoro", expr, sort=SORT, fields=FIELDS, refresh=refresh)
+        ds = api.dataset("puheenvuoro", expr, sort=SORT, fields=FIELDS,
+                         refresh=stale(year, refresh))
         if not ds.complete:
             stats["incomplete"].append(f"{year}: {len(ds.rows)} of {ds.expected}, "
                                        f"{ds.duplicates} duplicates")

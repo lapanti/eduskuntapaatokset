@@ -19,7 +19,7 @@ from urllib.parse import quote
 
 from eduskuntapaatokset.api_votes import fi, matter_url
 from eduskuntapaatokset.db import upsert
-from eduskuntapaatokset.eduskunta_api import BASE_URL, EduskuntaApi, all_of, exact
+from eduskuntapaatokset.eduskunta_api import BASE_URL, EduskuntaApi, all_of, exact, stale
 from eduskuntapaatokset.votes import FIRST_YEAR
 
 log = logging.getLogger(__name__)
@@ -83,7 +83,7 @@ def load_questions(api: EduskuntaApi, conn: sqlite3.Connection, *, first_year: i
     for year in range(first_year, last_year + 1):
         loaded_at = datetime.now(UTC).isoformat(timespec="seconds")
         expr = all_of(exact("asiakirjatyyppikoodi", "KK"), exact("valtiopaivavuosi", str(year)))
-        ds = api.dataset("valtiopaivaasia", expr, sort=SORT, refresh=refresh)
+        ds = api.dataset("valtiopaivaasia", expr, sort=SORT, refresh=stale(year, refresh))
         if not ds.complete:
             stats["incomplete"].append(f"{year}: {len(ds.rows)} of {ds.expected}, "
                                        f"{ds.duplicates} duplicates")
