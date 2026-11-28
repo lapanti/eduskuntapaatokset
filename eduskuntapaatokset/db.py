@@ -1,6 +1,6 @@
 """SQLite schema and helpers.
 
-Raw DDL, no ORM, same conventions as ``an external dataset``: plural snake_case tables, ISO-text
+Raw DDL, no ORM. Conventions: plural snake_case tables, ISO-text
 dates, multi-valued data in child tables (no JSON columns), idempotent upserts that never commit —
 the caller commits.
 """
