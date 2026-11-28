@@ -1,12 +1,12 @@
 # eduskuntapaatokset
 
 Fetch and analyze what Finnish MPs **actually did** in the eduskunta: roll-call votes per MP, the
-documents those votes were about, and signed initiatives — from the parliament's open data API,
-into a local SQLite database that joins onto `an external dataset` (what they *said*) by person.
+documents those votes were about, plenary speeches and written questions — from the parliament's
+open data API, into a local SQLite database keyed by person.
 
-Sibling of `a sibling repository` (municipal and wellbeing-county decisions from Dynasty portals). Same
-analytical rules, same fact-first register, same join key: a person resolved through the vaalit.fi
-candidate files.
+The identity key is the eduskunta's own person number (`members.person_id` =
+`EdustajaHenkiloNumero` = `MemberOfParliament.personId`), never a matched name. Anything else keyed
+by the same number, or by a vaalit.fi candidacy matched to it, can join onto this database.
 
 ## Source
 
@@ -37,8 +37,7 @@ returned 10 of the session's 20 documents one day and none the next.
 
 `https://avoindata.eduskunta.fi/api/v1` — public, no auth, JSON. Row-oriented tables; every table is
 read with `tables/<Table>/rows?perPage=N&page=M` (or `pkStartValue=<id>` to resume by primary key)
-and filtered with `columnName=<col>&columnValue=<val>`. Tables that matter (see
-`docs/handoff-2026-10.md` for columns and samples):
+and filtered with `columnName=<col>&columnValue=<val>`. Tables that matter:
 
 | Table | What | Rows |
 |---|---|---|
@@ -52,11 +51,11 @@ and filtered with `columnName=<col>&columnValue=<val>`. Tables that matter (see
 
 ## Status
 
-Steps 1–3 of `docs/handoff-2026-10.md` are done: MPs, plenary roll-call votes from 2015 on with
+Built: MPs, plenary roll-call votes from 2015 on with
 what Jaa and Ei meant per vote, and each MP's choice and the documents per vote. Since 2026-11-26
 votes come from api.eduskunta.fi, reconciled against the 2026-10-08 avoindata snapshot
 (`docs/reconciliation-2026-11.md`). Plenary speeches, group speeches and written questions are
-loaded from 2015 on. Initiatives and the join to election-compass answers are not built yet.
+loaded from 2015 on. Initiatives are not built yet.
 
 ```bash
 .venv/bin/eduskunta load members        # api.eduskunta.fi kansanedustaja, 1 dataset job
@@ -437,7 +436,7 @@ Coverage on 2026-11-26, 2015–2026:
 
 Dates are ISO text; `birth_year` and `death_date` are years. Group and district codes keep the
 avoindata form (`r01`, `sd01`, `vars02`; the API's `KOK01~KANSALLISEN KOKOOMUKSEN EDUSKUNTARYHMÄ`
-is cut at `~` and lower-cased); mapping them to vaalit.fi party labels belongs to the join step.
+is cut at `~` and lower-cased); mapping them to vaalit.fi party labels is left to the consumer.
 `party` is `viimeisinEduskuntaryhma.nimi.en` for sitting MPs (`edustajantoimenTila = Nykyinen`),
 `minister` is `nykyinenMinisteriys` being set. `sort_name` (`LajitteluNimi`) and `person_type`
 (`tyyppiKoodi`) are not in the new API: they hold the avoindata values of 2026-10-08, are kept on
@@ -546,8 +545,21 @@ eduskuntapaatokset/   package: eduskunta_api.py (api.eduskunta.fi client), api.p
                       client), db.py (schema), members.py, api_votes.py, reconcile.py,
                       speeches.py, questions.py, votes.py + mp_votes.py (avoindata loaders),
                       minutes.py, person.py (read-only per-MP record)
-config/               taxonomy maps (eduskunta groups → vaalit.fi party labels; topics)
-data/                 SQLite + raw cache (gitignored; personal data, never commit)
-docs/                 handoff and recon notes
+data/                 SQLite + raw cache (gitignored, never commit)
+docs/                 reconciliation notes for the 2026-11 API migration
 tests/
 ```
+
+## License and data
+
+The code is licensed under the GNU Affero General Public License v3.0 or later; see
+[`LICENSE`](LICENSE).
+
+The source data — votes, minutes, speeches, questions and member records — are public records
+published by the Parliament of Finland through its open data APIs. This repository contains
+none of them; it fetches them from the publisher.
+
+Data derived by this tool (the SQLite database under `data/` and anything exported from it) may
+be shared under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Attribute it as
+"eduskuntapaatokset, derived from the open data of the Parliament of Finland" and keep the
+per-row source URLs, so every claim stays verifiable against the original record.

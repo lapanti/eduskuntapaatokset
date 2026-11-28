@@ -49,7 +49,7 @@ def tables(ctx: click.Context):
 @main.command()
 @click.pass_context
 def counts(ctx: click.Context):
-    """Row counts per table (import deltas, not totals — see docs/handoff-2026-10.md)."""
+    """Row counts per table (avoindata `tables/counts`: import deltas, not totals)."""
     with Client(cache_dir=ctx.obj["cache_dir"]) as c:
         for t, n in c.counts().items():
             click.echo(f"{t:28} {n:>8}")
