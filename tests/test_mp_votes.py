@@ -15,7 +15,7 @@ MP_COLS = ["EdustajaId", "AanestysId", "EdustajaEtunimi", "EdustajaSukunimi",
            "EdustajaHenkiloNumero", "EdustajaRyhmaLyhenne", "EdustajaAanestys", "Imported"]
 DOC_COLS = ["AsiakirjaId", "AanestysId", "Asiakirja", "AsiakirjaUrl", "Imported"]
 REAL = [["7280166", "36091", "Touko", "Aalto", "1346", "vihr      ", "Jaa                 ", "t"],
-        ["7280167", "36091", "Anders", "Adlercreutz", "1306", "r         ", "Ei                  ", "t"],
+        ["7280167", "36091", "Atte", "Harjanne", "1385", "vihr      ", "Ei                  ", "t"],
         ["7280168", "36091", "Outi", "Alanko-Kahiluoto", "914", "vihr      ", "Jaa  ", "t"]]
 DOC = ["5870214", "36091", "VaVM 1/2015", "/valtiopaivaasiakirjat/VaVM+1/2015", "t"]
 
@@ -66,7 +66,7 @@ def setup(tmp_path, vote_ids=("36091",)):
     for vid in vote_ids:
         row = vote_row(dict(zip(COLS, FI_2015)), "t")
         upsert(conn, "votes", {**row, "vote_id": int(vid), "vote_number": int(vid)}, "vote_id")
-    for pid in [1346, 1306, 914, *range(2000, 2200)]:
+    for pid in [1346, 1385, 914, *range(2000, 2200)]:
         conn.execute("INSERT INTO members (person_id, last_name, source_url, loaded_at) "
                      "VALUES (?, 'x', 'u', 't')", (pid,))
     conn.commit()
@@ -95,8 +95,8 @@ def test_load_pages_checks_counts_and_resumes(tmp_path):
         assert load_mp_votes(c, conn)["votes"] == 0  # resumed: nothing pending
     assert len(requests) == 3
     assert tuple(conn.execute("SELECT person_id, group_code, choice, last_name FROM mp_votes "
-                              "WHERE row_id = 7280167").fetchone()) == (1306, "r", "Ei",
-                                                                        "Adlercreutz")
+                              "WHERE row_id = 7280167").fetchone()) == (1385, "vihr", "Ei",
+                                                                        "Harjanne")
     assert [tuple(r) for r in conn.execute("SELECT choice, count(*) FROM mp_votes GROUP BY choice "
                                            "ORDER BY choice")] == [("Ei", 20), ("Jaa", 168),
                                                                    ("Poissa", 11)]
