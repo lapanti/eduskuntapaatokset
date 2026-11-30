@@ -335,7 +335,7 @@ def echo_mp_votes_report(conn) -> None:
 
 @main.command("person")
 @click.option("--person-id", type=int, help="members.person_id (= EdustajaHenkiloNumero).")
-@click.option("--name", help='First and last name, either order, e.g. "Anders Adlercreutz"; '
+@click.option("--name", help='First and last name, either order, e.g. "Etunimi Sukunimi"; '
                              "exact, ignoring case.")
 @click.option("--since", type=click.DateTime(formats=["%Y-%m-%d"]),
               help="Only votes on or after this date (YYYY-MM-DD).")
