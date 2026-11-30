@@ -69,15 +69,15 @@ loaded from 2015 on. Initiatives are not built yet.
 .venv/bin/eduskunta report mp-votes     # offline: coverage and every per-vote check that failed
 .venv/bin/eduskunta report speeches     # offline: by type and year, speakers not in members
 .venv/bin/eduskunta report questions    # offline: by year, askers not in members
-.venv/bin/eduskunta person --person-id 1306 --json   # offline, read-only: one MP's record
+.venv/bin/eduskunta person --person-id <id> --json    # offline, read-only: one MP's record
 # loads from api.eduskunta.fi: --from-year/--to-year; the current year is always refetched,
 # past years come from the cache; every load: --refresh refetches every year,
 # --db relocates the database; the top-level --cache-dir relocates the cache
 # old API, kept to document the snapshot: load avoindata-votes, load avoindata-mp-votes
 ```
 
-Backup of the last avoindata state: `data/backup/eduskunta-2026-10-08.db`, read-only. It is the
-only copy of what the old API returned: 2 of its votes are not in the new API.
+The maintainer keeps a local, read-only backup of the last avoindata state
+(`data/backup/eduskunta-2026-10-08.db`, not distributed). It is the only copy of what the old API returned: 2 of its votes are not in the new API.
 
 ## Schema
 
@@ -368,7 +368,7 @@ rows. No vote failed.
 ```sql
 -- how one MP voted, with what Jaa and Ei meant and the source
 SELECT v.session_date, v.matter, m.choice, v.jaa_label, v.ei_label, v.minutes_url
-FROM mp_votes m JOIN votes v USING (vote_id) WHERE m.person_id = 1306 ORDER BY v.started_at;
+FROM mp_votes m JOIN votes v USING (vote_id) WHERE m.person_id = :person_id ORDER BY v.started_at;
 ```
 
 ### `speeches`, `group_speeches`
@@ -455,7 +455,7 @@ Differences:
 | What | Rows | Reading |
 |---|---|---|
 | `profession` | 240 | 238 are the stored value cut short: trailing items are gone, mostly honorary titles (`…, rovasti`, `…, lääkintöneuvos`) but also posts (`…, yliopiston rehtori`). 2 are reworded. Taken as the source now says; the 2026-10-08 values are in `data/backup/eduskunta-2026-10-08.db`. |
-| `minister` | 7 | now 19 MPs, 12 before; the 19 are exactly the open-ended `member_minister_posts` (e.g. 947 pääministeri, 1306 opetusministeri). The old flag was stale. |
+| `minister` | 7 | now 19 MPs, 12 before; the 19 are exactly the open-ended `member_minister_posts` (e.g. the pääministeri and the opetusministeri). The old flag was stale. |
 | `first_name` | 7 | all historical records (person_id ≥ 910 000); source edits such as `Eemil` → `Emil`, `Jussi` → `Walter Jussi`. |
 | `death_date` | 3 | deaths recorded since 2026-10-08 (112, 258, 910091). |
 | `mp_ended_date` | 1 | 920: `2019-04-16` (was NULL). |
@@ -488,7 +488,7 @@ is stored. The source of the 2705 in the table above is still unknown; `tables/c
   SELECT person_id FROM members WHERE current_district_code IS NOT NULL AND current_group_code IS NULL;
   ```
 - **`minister` is a current flag.** From avoindata it marked 12 MPs while 19 had an open-ended
-  `member_minister_posts` row (e.g. 1306, opetusministeri since 2024-07-05, flag 0). From
+  `member_minister_posts` row (e.g. an opetusministeri since 2024-07-05, flag 0). From
   api.eduskunta.fi (`nykyinenMinisteriys`) it marks those 19. Check the valtioneuvosto record
   before claiming someone is or was minister on a date.
   ```sql
@@ -502,7 +502,7 @@ is stored. The source of the 2705 in the table above is still unknown; `tables/c
 ### `person`
 
 ```bash
-.venv/bin/eduskunta person --person-id 1306 --json   # or --name "Anders Adlercreutz"; --since 2023-04-05
+.venv/bin/eduskunta person --person-id <id> --json    # or --name "Etunimi Sukunimi"; --since 2023-04-05
 ```
 
 One MP's record, offline and read-only through its own `mode=ro` connection (`db.connect` writes
@@ -524,11 +524,10 @@ exits 2 and lists them.
   in it, MPs with at least 100 lines.
 - **Absence is not split by ministerial period** yet; a minister's `absence_rate` includes it.
 
-Check of 2026-10-08, Anders Adlercreutz (1306): 10252 counted votes, Jaa 6950, Ei 1845, Tyhjää 38,
-Poissa 1419 (absence 13.8 %), after 15 annulled votes and the 3 vacant-seat mismatches above (Jaa
-in each). Party line r: 143 deviations in 8811 votes with a line (1.62 %), 22 ties; group median
-0.85 % over 17 MPs. A line taken without him would count 165 in 8818: every member of an evenly
-split group becomes a deviator, so the line includes him.
+Checked by hand on 2026-10-08 against one MP's full record: the totals equal the per-choice
+sums once annulled votes and the vacant-seat mismatches above are left out, and a line taken
+without the MP would turn every member of an evenly split group into a deviator, so the line
+includes the MP.
 
 ## Analytical honesty
 
