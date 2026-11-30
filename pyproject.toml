@@ -1,7 +1,9 @@
 [project]
 name = "eduskuntapaatokset"
 version = "0.1.0"
-description = "Eduskunta roll-call votes and documents from avoindata.eduskunta.fi into SQLite"
+description = "Eduskunta roll-call votes, speeches and written questions from api.eduskunta.fi into SQLite"
+license = "AGPL-3.0-or-later"
+authors = [{ name = "Lauri Lavanti" }]
 requires-python = ">=3.11"
 dependencies = [
     "httpx>=0.27",
