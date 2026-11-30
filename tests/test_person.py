@@ -1,7 +1,7 @@
 """person: a hand-built database of a few votes, every figure counted by hand below.
 
-Group r is MP and 2001–2003 (choices in that order: J Jaa, E Ei, T Tyhjää, P Poissa); kok is
-3001–3002. Over MP's votes in r (v1–v6, v10; in v7 he sat as non-attached):
+Group vihr is MP and 2001–2003 (choices in that order: J Jaa, E Ei, T Tyhjää, P Poissa); kok is
+3001–3002. Over MP's votes in vihr (v1–v6, v10; in v7 he sat as non-attached):
 
     v1  JJEE  2–2 split: a tie for everyone
     v2  EJJJ  3–1: MP deviates
@@ -31,7 +31,8 @@ from eduskuntapaatokset.person import (
     person_record,
 )
 
-MP = 1000
+MP = 1385
+LIIK = 5002  # synthetic member of a small group
 R = (MP, 2001, 2002, 2003)
 KOK = (3001, 3002)
 CHOICE = {"J": "Jaa", "E": "Ei", "T": "Tyhjää", "P": "Poissa"}
@@ -41,7 +42,7 @@ def rows(code, pids, choices):
     return [(p, code, CHOICE[c]) for p, c in zip(pids, choices, strict=True)]
 
 
-def add_member(conn, pid, first, last, groups=(("r01", "Ruotsalainen eduskuntaryhmä"),)):
+def add_member(conn, pid, first, last, groups=(("vihr01", "Vihreä eduskuntaryhmä"),)):
     upsert(conn, "members", {"person_id": pid, "last_name": last, "first_name": first,
                              "birth_year": 1970, "source_url": f"https://x/{pid}",
                              "loaded_at": "t"}, "person_id")
@@ -81,23 +82,23 @@ def add_vote(conn, vote_id, date, mp_rows, *, annulled=0, counts_match=1,
 def db(tmp_path):
     path = tmp_path / "t.db"
     conn = connect(path)
-    add_member(conn, MP, "Testi", "Edustaja")
+    add_member(conn, MP, "Atte", "Harjanne")
     for pid in R[1:]:
         add_member(conn, pid, "X", f"R{pid}")
     for pid in KOK:
         add_member(conn, pid, "X", f"K{pid}", groups=(("kok01", "Kokoomus"),))
     add_member(conn, 4001, "X", "Erk", groups=(("pg60", "Eduskuntaryhmään kuulumaton"),))
-    add_vote(conn, 1, "2024-01-10", rows("r", R, "JJEE") + rows("kok", KOK, "EE"))
-    add_vote(conn, 2, "2024-01-11", rows("r", R, "EJJJ") + rows("kok", KOK, "EE"))
-    add_vote(conn, 3, "2024-01-12", rows("R", R, "JJJE"))
-    add_vote(conn, 4, "2024-01-13", rows("r", R, "JPPP"))
-    add_vote(conn, 5, "2024-01-14", rows("r", R, "TJJP"), labels=(None, None))
-    add_vote(conn, 6, "2024-01-15", rows("r", R, "PJJE"))
+    add_vote(conn, 1, "2024-01-10", rows("vihr", R, "JJEE") + rows("kok", KOK, "EE"))
+    add_vote(conn, 2, "2024-01-11", rows("vihr", R, "EJJJ") + rows("kok", KOK, "EE"))
+    add_vote(conn, 3, "2024-01-12", rows("VIHR", R, "JJJE"))
+    add_vote(conn, 4, "2024-01-13", rows("vihr", R, "JPPP"))
+    add_vote(conn, 5, "2024-01-14", rows("vihr", R, "TJJP"), labels=(None, None))
+    add_vote(conn, 6, "2024-01-15", rows("vihr", R, "PJJE"))
     add_vote(conn, 7, "2024-01-16", [(MP, "erk", "Jaa"), (4001, "erk", "Ei")]
-             + rows("r", R[1:], "JJJ"))
-    add_vote(conn, 8, "2024-01-17", rows("r", R, "JEEE"), annulled=1)
-    add_vote(conn, 9, "2024-01-18", rows("r", R, "JEEE"), counts_match=0)
-    add_vote(conn, 10, "2023-12-01", rows("r", R, "EJJJ"))
+             + rows("vihr", R[1:], "JJJ"))
+    add_vote(conn, 8, "2024-01-17", rows("vihr", R, "JEEE"), annulled=1)
+    add_vote(conn, 9, "2024-01-18", rows("vihr", R, "JEEE"), counts_match=0)
+    add_vote(conn, 10, "2023-12-01", rows("vihr", R, "EJJJ"))
     conn.commit()
     conn.close()
     return path
@@ -113,8 +114,8 @@ def record(path, **kw):
 
 def test_totals_exclude_annulled_and_mismatched_votes(db):
     r = record(db, person_id=MP, min_peer_n=1)
-    assert r["member"]["last_name"] == "Edustaja"
-    assert r["member"]["groups"][0]["code"] == "r01"
+    assert r["member"]["last_name"] == "Harjanne"
+    assert r["member"]["groups"][0]["code"] == "vihr01"
     assert r["totals"] == {"votes": 8, "jaa": 4, "ei": 2, "tyhjia": 1, "poissa": 1,
                            "first_vote": "2023-12-01", "last_vote": "2024-01-16"}
     assert r["absence_rate"] == 0.125
@@ -131,13 +132,13 @@ def test_party_line_is_the_group_plurality_him_included(db):
     p = record(db, person_id=MP, min_peer_n=1)["party_line"]
     assert {k: p[k] for k in ("group", "group_name", "present", "n", "deviations", "rate",
                               "ties", "no_line", "no_group")} == {
-        "group": "r", "group_name": "Ruotsalainen eduskuntaryhmä", "present": 7, "n": 4,
+        "group": "vihr", "group_name": "Vihreä eduskuntaryhmä", "present": 7, "n": 4,
         "deviations": 3, "rate": 0.75, "ties": 1, "no_line": 1, "no_group": 1}
     assert p["present"] == p["n"] + p["ties"] + p["no_line"] + p["no_group"]
-    # MP 3/4, 2001 0/5, 2002 0/5, 2003 2/4 (v3, v6) over MP's votes in r: median of
+    # MP 3/4, 2001 0/5, 2002 0/5, 2003 2/4 (v3, v6) over MP's votes in vihr: median of
     # 0, 0, 0.5, 0.75; kok, and the erk MP in v7, are not his group
     assert (p["group_median_rate"], p["group_mps"]) == (0.25, 4)
-    assert [g["group"] for g in p["groups"]] == ["r"]  # R (v3) and r are one group
+    assert [g["group"] for g in p["groups"]] == ["vihr"]  # VIHR (v3) and vihr are one group
 
 
 def test_group_median_drops_mps_below_the_minimum(db):
@@ -176,22 +177,22 @@ def test_since_narrows_every_figure(db):
 
 def test_two_member_group_ties_or_agrees_and_a_lone_member_has_no_line(tmp_path):
     conn = connect(tmp_path / "t.db")
-    add_member(conn, MP, "Testi", "Edustaja", groups=(("liik01", "Liike Nyt"),))
+    add_member(conn, LIIK, "Testi", "Liike", groups=(("liik01", "Liike Nyt"),))
     add_member(conn, 5001, "X", "Y", groups=(("liik01", "Liike Nyt"),))
-    add_vote(conn, 1, "2024-01-10", rows("liik", (MP, 5001), "JE"))
-    add_vote(conn, 2, "2024-01-11", rows("liik", (MP, 5001), "EJ"))
-    add_vote(conn, 3, "2024-01-12", rows("liik", (MP, 5001), "JJ"))
-    add_vote(conn, 4, "2024-01-13", rows("liik", (MP, 5001), "EP"))
+    add_vote(conn, 1, "2024-01-10", rows("liik", (LIIK, 5001), "JE"))
+    add_vote(conn, 2, "2024-01-11", rows("liik", (LIIK, 5001), "EJ"))
+    add_vote(conn, 3, "2024-01-12", rows("liik", (LIIK, 5001), "JJ"))
+    add_vote(conn, 4, "2024-01-13", rows("liik", (LIIK, 5001), "EP"))
     conn.commit()
     conn.close()
-    p = record(tmp_path / "t.db", person_id=MP, min_peer_n=1)["party_line"]
+    p = record(tmp_path / "t.db", person_id=LIIK, min_peer_n=1)["party_line"]
     assert (p["present"], p["n"], p["deviations"], p["ties"], p["no_line"]) == (4, 1, 0, 2, 1)
     assert p["group_name"] == "Liike Nyt"
 
 
 def test_name_resolves_exactly_and_never_picks(db):
     conn = connect(db)
-    conn.execute("UPDATE members SET full_first_names = 'Testi Erik Gunnar' WHERE person_id = ?",
+    conn.execute("UPDATE members SET full_first_names = 'Atte Erik' WHERE person_id = ?",
                  (MP,))
     add_member(conn, 7001, "Matti", "Virtanen")
     add_member(conn, 7002, "Matti", "Virtanen")
@@ -199,11 +200,11 @@ def test_name_resolves_exactly_and_never_picks(db):
     conn.close()
     conn = connect_ro(db)
     try:
-        for name in ("  testi EDUSTAJA ", "Edustaja Testi",
-                     "Testi Erik Gunnar Edustaja"):
+        for name in ("  atte HARJANNE ", "Harjanne Atte",
+                     "Atte Erik Harjanne"):
             assert [m["person_id"] for m in find_members(conn, name)] == [MP]
-        assert find_members(conn, "Testi Edust") == []
-        r = person_record(conn, name="Testi Edustaja")
+        assert find_members(conn, "Atte Harj") == []
+        r = person_record(conn, name="Atte Harjanne")
         assert (r["_meta"]["resolved"]["person_id"], r["_meta"]["resolved"]["matches"]) == (MP, 1)
         assert r["totals"]["votes"] == 8
         with pytest.raises(AmbiguousName) as e:
@@ -254,7 +255,7 @@ def test_cli_errors(db, tmp_path):
     assert result.exit_code == 1 and "no database" in result.output
     assert not missing.exists()  # never created
     assert cli("--db", db).exit_code == 2
-    assert cli("--person-id", MP, "--name", "Testi Edustaja", "--db", db).exit_code == 2
+    assert cli("--person-id", MP, "--name", "Atte Harjanne", "--db", db).exit_code == 2
     conn = connect(db)
     add_member(conn, 7001, "Matti", "Virtanen")
     add_member(conn, 7002, "Matti", "Virtanen")
