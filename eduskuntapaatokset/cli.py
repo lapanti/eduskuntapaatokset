@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import sqlite3
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 
 import click
@@ -262,7 +262,7 @@ def report_reconcile_cmd(ctx: click.Context, db: Path, from_year: int, to_year: 
     try:
         with EduskuntaApi(cache_dir=ctx.obj["cache_dir"]) as api:
             votes = []
-            for y in range(from_year, (to_year or datetime.now().year) + 1):
+            for y in range(from_year, (to_year or datetime.now(UTC).year) + 1):
                 votes += [r["aanestys"] for r in year_dataset(api, y).rows.values()]
         result = reconcile(conn, votes)
     finally:

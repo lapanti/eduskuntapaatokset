@@ -199,7 +199,9 @@ def load_mp_votes(client: Client, conn: sqlite3.Connection, *, vote_ids: list[in
 
 def mp_votes_report(conn: sqlite3.Connection) -> dict:
     """State of the whole database, not just the last run: coverage and every anomaly."""
-    one = lambda sql: conn.execute(sql).fetchone()[0]  # noqa: E731
+    def one(sql: str):
+        return conn.execute(sql).fetchone()[0]
+
     return {
         "fi_votes": one("SELECT count(*) FROM votes WHERE language = 'fi'"),
         "loaded": one("SELECT count(*) FROM mp_vote_loads"),
