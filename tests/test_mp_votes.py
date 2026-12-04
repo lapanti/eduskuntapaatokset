@@ -158,8 +158,8 @@ def test_refetch_stops_when_nothing_new_and_reports_shortfall(tmp_path):
     assert stats["failed"] == [] and stats["mismatches"] == 1
     row = conn.execute("SELECT mp_rows, fetch_attempts, counts_match, check_note "
                        "FROM mp_vote_loads").fetchone()
-    assert tuple(row) == (149, 3, 0, "jaa rows 148 vote 168; ei rows 1 vote 20; "
-                                     "poissa rows 0 vote 11")
+    assert tuple(row) == (149, 3, 0, ("jaa rows 148 vote 168; ei rows 1 vote 20; "
+                                      "poissa rows 0 vote 11"))
     assert conn.execute("SELECT count(*) FROM mp_votes").fetchone()[0] == 149
 
 
