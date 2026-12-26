@@ -70,6 +70,7 @@ loaded from 2015 on. Initiatives are not built yet.
 .venv/bin/eduskunta report speeches     # offline: by type and year, speakers not in members
 .venv/bin/eduskunta report questions    # offline: by year, askers not in members
 .venv/bin/eduskunta person --person-id <id> --json    # offline, read-only: one MP's record
+.venv/bin/eduskunta search asumistu --since 2026-01-01 --group sd    # offline, read-only: by topic, date, group
 # loads from api.eduskunta.fi: --from-year/--to-year; the current year is always refetched,
 # past years come from the cache; every load: --refresh refetches every year,
 # --db relocates the database; the top-level --cache-dir relocates the cache
@@ -529,6 +530,35 @@ sums once annulled votes and the vacant-seat mismatches above are left out, and 
 without the MP would turn every member of an evenly split group into a deviator, so the line
 includes the MP.
 
+### `search`
+
+```bash
+.venv/bin/eduskunta search asumistu --since 2023-06-20            # votes, speeches, questions
+.venv/bin/eduskunta search asumistuki asumistuen --any --group sd # either form, one group
+.venv/bin/eduskunta search --matter "HE 160/2024" --kind votes --json
+.venv/bin/eduskunta search --matter "VK 7/2026" --speech-type R --full-text --json  # group speeches
+```
+
+Votes, speeches and written questions by topic, matter, date and group, offline and read-only.
+Each kind gives `total`, `returned` and `items[]`, newest first; `--limit` (50 per kind) cuts the
+list, never the totals. `_meta` holds the dates the data covers, the definitions and what a caller
+must do before claiming anything.
+
+- **Topic:** a case-insensitive substring, å, ä and ö included, so give a stem. Several topics must
+  all occur in the record; `--any` takes one. Searched: a vote's title, item title and Jaa/Ei
+  labels, a speech's item title, matter title and text, and a question's title. `matched_in` names
+  the columns with a hit.
+- **Matter:** the exact id, with or without ` vp`.
+- **Dates:** `--since` and `--until` are inclusive.
+- **Group:** compared without case, spacing or trailing digits (`AT`, `kd` with a no-break space,
+  `kok01`). A vote matches if the group has an MP row in it. Ministers' speeches carry no group:
+  `--group` leaves them out and counts them in `without_group`.
+- **Votes** carry labels, `evidence`, sources and the raw Jaa/Ei/Tyhjää/Poissa per group. No side is
+  called for or against the topic. Annulled votes and votes whose MP rows do not add up are listed
+  and flagged (`annulled`, `counts_match`), not dropped.
+- **Speeches** come as an excerpt around the first hit; `--full-text` puts the whole text in the
+  JSON.
+
 ## Analytical honesty
 
 A "Jaa" in the eduskunta is not "in favour" either: the chair's äänestysesitys fixes what Jaa and Ei
@@ -543,7 +573,8 @@ party line; `Poissa` is absent, not opposed. Every claim carries its primary-sou
 eduskuntapaatokset/   package: eduskunta_api.py (api.eduskunta.fi client), api.py (old avoindata
                       client), db.py (schema), members.py, api_votes.py, reconcile.py,
                       speeches.py, questions.py, votes.py + mp_votes.py (avoindata loaders),
-                      minutes.py, person.py (read-only per-MP record)
+                      minutes.py, person.py (read-only per-MP record), search.py (read-only
+                      search)
 data/                 SQLite + raw cache (gitignored, never commit)
 docs/                 reconciliation notes for the 2026-11 API migration
 tests/
