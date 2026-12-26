@@ -21,6 +21,7 @@ from eduskuntapaatokset.mp_votes import load_mp_votes, mp_votes_report
 from eduskuntapaatokset.person import AmbiguousName, connect_ro, person_record
 from eduskuntapaatokset.questions import load_questions, questions_report
 from eduskuntapaatokset.reconcile import reconcile
+from eduskuntapaatokset.search import DEFAULT_LIMIT, KINDS, UnknownGroup, search
 from eduskuntapaatokset.speeches import load_speeches, speeches_report
 from eduskuntapaatokset.votes import FIRST_YEAR, load_votes
 
@@ -398,6 +399,97 @@ def echo_person(r: dict) -> None:
     for d in r["dq"]:
         click.echo(f"  {d['kind']} {d.get('vote_id', d.get('count', ''))}: "
                    f"{d.get('check_note') or d['detail']}")
+
+
+@main.command("search")
+@click.argument("topics", nargs=-1, metavar="[TOPIC]...")
+@click.option("--any", "any_topic", is_flag=True, help="One TOPIC is enough; default: all.")
+@click.option("--matter", help='Only this matter, e.g. "HE 50/2026 vp".')
+@click.option("--since", type=click.DateTime(formats=["%Y-%m-%d"]), help="From this date on.")
+@click.option("--until", type=click.DateTime(formats=["%Y-%m-%d"]), help="Up to this date.")
+@click.option("--group", help="Group code, e.g. kok, sd, vihr.")
+@click.option("--kind", "kinds", type=click.Choice(KINDS), multiple=True,
+              help="Repeatable; default: all three.")
+@click.option("--speech-type", type=click.Choice(["E", "T", "V", "N", "R"]),
+              help="Only speeches of this type; R = ryhmäpuheenvuoro.")
+@click.option("--limit", type=click.IntRange(min=0), default=DEFAULT_LIMIT, show_default=True,
+              help="Records listed per kind; the totals count every match.")
+@click.option("--full-text", is_flag=True, help="Whole speeches in the JSON, not excerpts.")
+@click.option("--json", "as_json", is_flag=True, help="Print the whole result as JSON.")
+@click.option("--db", type=click.Path(path_type=Path), default=DEFAULT_DB_PATH, show_default=True)
+def search_cmd(topics: tuple[str, ...], any_topic: bool, matter: str | None,
+               since: datetime | None, until: datetime | None, group: str | None,
+               kinds: tuple[str, ...], speech_type: str | None, limit: int, full_text: bool,
+               as_json: bool, db: Path):
+    """Votes, speeches and written questions by topic, matter, date and group. Offline.
+
+    A TOPIC is a substring, so give the stem ("asumistu"); quote a phrase. No match exits 0; an
+    unknown group exits 2 and lists the known ones.
+    """
+    if not (any(t.strip() for t in topics) or matter or since or until or group):
+        raise click.UsageError("give a TOPIC, --matter, --since, --until or --group")
+    try:
+        conn = connect_ro(db)
+    except FileNotFoundError as exc:
+        raise click.ClickException(str(exc)) from exc
+    try:
+        result = search(conn, topics, any_topic=any_topic, matter=matter,
+                        since=since.date().isoformat() if since else None,
+                        until=until.date().isoformat() if until else None, group=group,
+                        kinds=tuple(k for k in KINDS if k in kinds) or KINDS,
+                        speech_type=speech_type, limit=limit, full_text=full_text,
+                        db=str(db.resolve()))
+    except UnknownGroup as exc:
+        raise click.UsageError(str(exc)) from exc
+    except sqlite3.Error as exc:
+        raise click.ClickException(f"{db}: {exc}") from exc
+    finally:
+        conn.close()
+    if as_json:
+        click.echo(json.dumps(result, ensure_ascii=False, indent=2))
+    else:
+        echo_search(result)
+
+
+def echo_search(result: dict) -> None:
+    for kind, cov in result["_meta"]["coverage"].items():
+        r = result[kind]
+        click.echo(f"{kind}: {r['total']} matches, {r['returned']} listed "
+                   f"(data {cov['first_date']} – {cov['last_date']})")
+        if r.get("by_group"):
+            click.echo("  by group: " + ", ".join(f"{g['group'] or 'none'} {g['count']}"
+                                                  for g in r["by_group"]))
+        if r.get("without_group"):
+            click.echo(f"  {r['without_group']} more match but carry no group code")
+        for it in r["items"]:
+            {"votes": echo_vote, "speeches": echo_speech, "questions": echo_question}[kind](it)
+
+
+def echo_vote(v: dict) -> None:
+    flags = [f for f, on in (("ANNULLED", v["annulled"]),
+                             ("COUNTS DO NOT MATCH", v["counts_match"] == 0)) if on]
+    click.echo(f"  {v['session_date']} {v['matter'] or '-'}: {v['title']}"
+               + "".join(f" [{f}]" for f in flags))
+    if v["jaa_label"] or v["ei_label"]:
+        click.echo(f"    Jaa = {v['jaa_label']}; Ei = {v['ei_label']}")
+    else:
+        click.echo(f"    direction unknown ({v['direction_note']})")
+    click.echo(f"    Jaa {v['jaa']}, Ei {v['ei']}, Tyhjää {v['tyhjia']}, Poissa {v['poissa']}; "
+               "per group in that order: " + ", ".join(f"{g or 'none'} {c['jaa']}/{c['ei']}/{c['tyhjia']}/{c['poissa']}"
+                           for g, c in v["group_counts"].items()))
+    click.echo(f"    {v['result_url']}")
+
+
+def echo_speech(s: dict) -> None:
+    text = " ".join((s.get("excerpt") or s.get("text") or "").split())
+    click.echo(f"  {s['session_date']} {s['first_name']} {s['last_name']} "
+               f"({s['group'] or s['speaker_role'] or '-'}), {s['type_name'] or 'no type'}, "
+               f"{s['matter'] or '-'}\n    {text}\n    {s['source_url']}")
+
+
+def echo_question(q: dict) -> None:
+    click.echo(f"  {q['submitted_date']} {q['question_id']} {q['first_name']} {q['last_name']} "
+               f"({q['group'] or '-'}): {q['title']}\n    {q['matter_url'] or q['source_url']}")
 
 
 if __name__ == "__main__":
